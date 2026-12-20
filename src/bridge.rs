@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use pengvin_mod::{Host, LogLevel};
 
 use crate::bridge_protocol::read_response;
-use crate::navidrome::{self, Client, Config, Track};
+use crate::navidrome::{self, Client, Config, Source, Track};
 
 enum Inner {
     Helper {
@@ -125,7 +125,16 @@ impl Bridge {
             }
             Inner::Direct(client) => match line.split_whitespace().next() {
                 Some("PING") => Ok(client.ping()?.into_bytes()),
-                Some("SOURCE") => Ok(client.source_xml()?.into_bytes()),
+                Some("SOURCE") => {
+                    // Rest of the line, so names with spaces survive.
+                    let spec = line.split_once(' ').map_or("", |(_, rest)| rest.trim());
+                    let source = Source::parse(spec)?;
+                    Ok(client.source_xml_for(&source)?.into_bytes())
+                }
+                Some("PLAYLISTS") => {
+                    let text = client.playlists_xml()?;
+                    Ok(text.into_bytes())
+                }
                 Some("TRACK") => {
                     let id = line.split_whitespace().nth(1).unwrap_or_default();
                     client.fetch_track_bytes(id)
@@ -159,11 +168,16 @@ impl Bridge {
         Ok(String::from_utf8_lossy(&self.request("PING")?).into_owned())
     }
 
-    pub fn fetch_source(&mut self) -> Result<Vec<Track>, String> {
-        let xml = String::from_utf8_lossy(&self.request("SOURCE")?).into_owned();
-        let tracks = navidrome::parse_tracks(&xml);
+    pub fn fetch_source(&mut self, source: &Source) -> Result<Vec<Track>, String> {
+        let xml = String::from_utf8_lossy(&self.request(&format!("SOURCE {}", source.to_spec()))?)
+            .into_owned();
         // An empty playlist is valid; an empty "all" library is not.
-        Ok(tracks)
+        Ok(navidrome::parse_tracks(&xml))
+    }
+
+    pub fn playlists(&mut self) -> Result<Vec<(String, String)>, String> {
+        let xml = String::from_utf8_lossy(&self.request("PLAYLISTS")?).into_owned();
+        Ok(navidrome::parse_playlists(&xml))
     }
 
     pub fn track_bytes(&mut self, id: &str) -> Result<Vec<u8>, String> {

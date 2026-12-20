@@ -42,8 +42,13 @@ falls back to direct HTTP (e.g. in the mock-host smoke test).
 
 ## Sources
 
-`source` in `navidrome.toml` picks the queue. The queue is re-fetched every
-`poll_secs` (default 60), so playlist edits sync without a restart:
+Pick the queue in **PengVIn → Mods → NaVIdrome → Playlist**: every playlist
+on the server (by name, resolved on each poll) plus Starred, Random and
+All, or "From navidrome.toml" to use the file verbatim. Changing it takes
+effect on the next poll (up to `poll_secs`, default 60s), the choice is
+remembered between sessions, and newly created playlists appear after a
+restart. The `source` in `navidrome.toml` sets the initial pick. The queue
+is re-fetched every `poll_secs`, so playlist edits sync without a restart:
 
 | Source | Meaning |
 | --- | --- |

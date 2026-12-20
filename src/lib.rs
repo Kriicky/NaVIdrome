@@ -18,13 +18,15 @@ mod receiver;
 mod station;
 
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 
 use pengvin_mod::input::Pad;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
 use controls::{Controls, Settings};
+use library::{Refresh, Selection};
 use player::Event;
 use receiver::Receiver;
 
@@ -37,6 +39,14 @@ struct Radio {
     events: mpsc::Sender<Event>,
     stop_scan: mpsc::Sender<()>,
     workers: Vec<JoinHandle<()>>,
+    /// Playlists fetched at startup, for the Mod Menu source dropdown.
+    playlists: Vec<(String, String)>,
+    /// The `source` from navidrome.toml, used as the picker's default.
+    toml_source: navidrome::Source,
+    /// Mod Menu source selection; `None` means use navidrome.toml.
+    selection: Selection,
+    /// Set when the selection changes, to fetch the new source promptly.
+    refresh: Refresh,
 }
 
 impl Radio {
@@ -98,6 +108,27 @@ impl NativeMod for Radio {
                 ),
             ),
         }
+        let playlists = match bridge.playlists() {
+            Ok(playlists) => {
+                host.log(
+                    LogLevel::Info,
+                    &format!(
+                        "NaVIdrome found {} playlist(s) for the Mod Menu source picker",
+                        playlists.len()
+                    ),
+                );
+                playlists
+            }
+            Err(error) => {
+                host.log(
+                    LogLevel::Warn,
+                    &format!("Could not list playlists for the source picker ({error})"),
+                );
+                Vec::new()
+            }
+        };
+        let selection: Selection = Arc::new(Mutex::new(None));
+        let refresh: Refresh = Arc::new(AtomicBool::new(false));
         let bridge = bridge.shared();
         let data_dir = host.data_dir();
         let cache_dir = if data_dir.is_empty() {
@@ -126,13 +157,17 @@ impl NativeMod for Radio {
             events,
             stop_scan,
             workers: vec![],
+            playlists,
+            toml_source: config.source.clone(),
+            selection: selection.clone(),
+            refresh: refresh.clone(),
         };
         let tx = radio.events.clone();
         let (covers, requests) = mpsc::channel();
 
         let poll_bridge = bridge.clone();
         radio.spawn("navidrome-poll", move || {
-            library::watch(config, poll_bridge, tx, stop)
+            library::watch(config, selection, refresh, poll_bridge, tx, stop)
         })?;
         let player_bridge = bridge.clone();
         radio.spawn("navidrome", move || {
@@ -146,7 +181,12 @@ impl NativeMod for Radio {
 
     fn register(&self, host: Host) -> Result<(), String> {
         self.settings
-            .set(Settings::register(host, self)?)
+            .set(Settings::register(
+                host,
+                self,
+                &self.playlists,
+                &self.toml_source,
+            )?)
             .map_err(|_| "Already registered")?;
         self.station.stage()
     }

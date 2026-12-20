@@ -29,6 +29,19 @@ pub enum Source {
 }
 
 impl Source {
+    /// The `source` config spelling, so a selection can travel as one token
+    /// through the bridge protocol.
+    pub fn to_spec(&self) -> String {
+        match self {
+            Self::Playlist(id) => format!("playlist:{id}"),
+            Self::PlaylistName(name) => format!("playlist-name:{name}"),
+            Self::Starred => "starred".into(),
+            Self::Random => "random".into(),
+            Self::Genre(name) => format!("genre:{name}"),
+            Self::All => "all".into(),
+        }
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
         let value = value.trim();
         match value {
@@ -328,14 +341,14 @@ impl Client {
             .unwrap_or_else(|| "unknown".into()))
     }
 
-    /// Raw XML for the configured source, so the mod and the helper program
-    /// share one parsing path. `All` synthesizes one document of `<child>`
-    /// elements from every album.
-    pub fn source_xml(&self) -> Result<String, String> {
-        match &self.config.source {
+    /// Raw XML for one source, so the mod and the helper program share one
+    /// parsing path. `All` synthesizes one document of `<child>` elements
+    /// from every album.
+    pub fn source_xml_for(&self, source: &Source) -> Result<String, String> {
+        match source {
             Source::Playlist(id) => self.get_playlist_xml(id),
             Source::PlaylistName(name) => {
-                let playlists = self.get_playlists()?;
+                let playlists = self.playlists()?;
                 let found = playlists
                     .iter()
                     .find(|(_, n)| n == name)
@@ -368,9 +381,13 @@ impl Client {
         }
     }
 
-    fn get_playlists(&self) -> Result<Vec<(String, String)>, String> {
-        let text = self.get_xml("getPlaylists.view", &[])?;
-        Ok(parse_playlists(&text))
+    pub fn playlists(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(parse_playlists(&self.playlists_xml()?))
+    }
+
+    /// Raw `getPlaylists` XML, for the bridge protocol.
+    pub fn playlists_xml(&self) -> Result<String, String> {
+        self.get_xml("getPlaylists.view", &[])
     }
 
     fn get_playlist_xml(&self, id: &str) -> Result<String, String> {

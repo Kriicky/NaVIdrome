@@ -62,7 +62,21 @@ fn handle(client: &Client, request: &str) -> Result<Vec<u8>, String> {
     let mut parts = request.split_whitespace();
     match parts.next() {
         Some("PING") => Ok(client.ping()?.into_bytes()),
-        Some("SOURCE") => Ok(client.source_xml()?.into_bytes()),
+        Some("SOURCE") => {
+            // The spec is the rest of the line: playlist names may contain
+            // spaces, and `parts` would split them.
+            let spec = request
+                .split_once(' ')
+                .map(|(_, rest)| rest.trim())
+                .filter(|rest| !rest.is_empty())
+                .ok_or("SOURCE needs a source spec")?;
+            let source = navidrome::Source::parse(spec)?;
+            Ok(client.source_xml_for(&source)?.into_bytes())
+        }
+        Some("PLAYLISTS") => {
+            let text = client.playlists_xml()?;
+            Ok(text.into_bytes())
+        }
         Some("TRACK") => {
             let id = parts.next().ok_or("TRACK needs a track ID")?;
             client.fetch_track_bytes(id)

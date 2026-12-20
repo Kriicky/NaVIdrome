@@ -2,11 +2,14 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use pengvin_mod::Host;
 use pengvin_mod::actions::{ActionId, KeyChord, PadChord};
 use pengvin_mod::config::ConfigId;
 use pengvin_mod::input::{MOD_CTRL, PAD_B, PAD_DPAD_LEFT, PAD_X, Pad, VK_LEFT, VK_RIGHT};
+use pengvin_mod::{Host, LogLevel};
 
+use std::sync::atomic::Ordering;
+
+use crate::navidrome::Source;
 use crate::{
     Radio,
     player::{Event, TICK_TIMEOUT},
@@ -52,8 +55,41 @@ impl Hotkey {
 }
 
 impl Settings {
-    pub fn register(host: Host, radio: &Radio) -> Result<Self, String> {
+    pub fn register(
+        host: Host,
+        radio: &Radio,
+        playlists: &[(String, String)],
+        toml_source: &Source,
+    ) -> Result<Self, String> {
         let cfg = host.config();
+        let options = source_options(playlists);
+        let default = default_source_index(toml_source, playlists);
+        let user = std::ptr::from_ref(radio) as usize;
+        let source = cfg
+            .register_choice(
+                "source",
+                "Playlist",
+                "Which Navidrome source to play. Playlists are listed by name and                  resolved on every poll, so renames and edits sync without a                  restart. New playlists appear after a restart.",
+                &options.iter().map(String::as_str).collect::<Vec<_>>(),
+                default,
+                Some(source_change),
+                user,
+            )
+            .unwrap_or_else(|| {
+                // Older hosts may not implement choices; keep playing the
+                // toml source instead of failing registration.
+                host.log(
+                    LogLevel::Warn,
+                    "Source picker unavailable; using the navidrome.toml source",
+                );
+                0
+            });
+        // The host persists the choice between sessions; a saved pick wins
+        // over the toml default, so apply it now (the poll thread has
+        // already fetched the toml source once).
+        if source != 0 && cfg.get_choice(source) != default {
+            apply_source(radio, cfg.get_choice(source));
+        }
         let enabled = cfg
             .register_bool(
                 "enabled",
@@ -102,8 +138,7 @@ impl Settings {
             .ok_or("Could not register controller setting")?;
 
         // The SDK pins Radio before calling register, so the callbacks can
-        // borrow its sender until shutdown.
-        let user = std::ptr::from_ref(radio) as usize;
+        // borrow its fields until shutdown.
         let next = host
             .actions()
             .action("next_track", "Next song")
@@ -235,6 +270,75 @@ impl Controls {
     }
 }
 
+/// Dropdown entries for the Mod Menu source picker: the toml source, then
+/// every playlist by name, then the built-in sources.
+pub fn source_options(playlists: &[(String, String)]) -> Vec<String> {
+    let mut options = vec!["From navidrome.toml".to_owned()];
+    options.extend(
+        playlists
+            .iter()
+            .map(|(_, name)| format!("Playlist: {name}")),
+    );
+    options.extend(["Starred".into(), "Random".into(), "All".into()]);
+    options
+}
+
+/// Index into [`source_options`] matching a toml `source`, if any.
+pub fn default_source_index(source: &Source, playlists: &[(String, String)]) -> u32 {
+    match source {
+        Source::Playlist(id) => playlists
+            .iter()
+            .position(|(pid, _)| pid == id)
+            .map_or(0, |pos| pos as u32 + 1),
+        Source::PlaylistName(name) => playlists
+            .iter()
+            .position(|(_, n)| n == name)
+            .map_or(0, |pos| pos as u32 + 1),
+        Source::Starred => playlists.len() as u32 + 1,
+        Source::Random => playlists.len() as u32 + 2,
+        Source::All => playlists.len() as u32 + 3,
+        Source::Genre(_) => 0, // Only expressible in navidrome.toml.
+    }
+}
+
+/// Resolve a picker index back to a source; `None` means "use navidrome.toml".
+pub fn source_for_index(index: u32, playlists: &[(String, String)]) -> Option<Source> {
+    match index {
+        0 => None,
+        n if n <= playlists.len() as u32 => playlists
+            .get((n - 1) as usize)
+            .map(|(_, name)| Source::PlaylistName(name.clone())),
+        n if n == playlists.len() as u32 + 1 => Some(Source::Starred),
+        n if n == playlists.len() as u32 + 2 => Some(Source::Random),
+        n if n == playlists.len() as u32 + 3 => Some(Source::All),
+        _ => None,
+    }
+}
+
+fn apply_source(radio: &Radio, index: u32) {
+    let Some(mut selection) = radio.selection.lock().ok() else {
+        return;
+    };
+    *selection = source_for_index(index, &radio.playlists);
+    drop(selection);
+    radio.refresh.store(true, Ordering::Relaxed);
+    let label = source_options(&radio.playlists)
+        .get(index as usize)
+        .cloned()
+        .unwrap_or_else(|| format!("index {index}"));
+    radio
+        .host
+        .log(LogLevel::Info, &format!("NaVIdrome source set to {label}"));
+}
+
+unsafe extern "C" fn source_change(user: usize, _: ConfigId, index: u32) {
+    // SAFETY: PengVIn keeps the registered Radio at a stable address through shutdown.
+    let radio = unsafe { &*(user as *const Radio) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply_source(radio, index);
+    }));
+}
+
 unsafe extern "C" fn next_song(user: usize, _: ActionId) {
     unsafe { change_song(user, Event::Next) }
 }
@@ -254,6 +358,46 @@ unsafe fn change_song(user: usize, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_picker_round_trips_playlists_and_builtins() {
+        let playlists = vec![
+            ("id1".to_owned(), "Road Trip".to_owned()),
+            ("id2".to_owned(), "Evening Mix".to_owned()),
+        ];
+        assert_eq!(
+            source_options(&playlists),
+            [
+                "From navidrome.toml",
+                "Playlist: Road Trip",
+                "Playlist: Evening Mix",
+                "Starred",
+                "Random",
+                "All",
+            ]
+        );
+        assert_eq!(
+            default_source_index(&Source::Playlist("id2".into()), &playlists),
+            2
+        );
+        assert_eq!(
+            default_source_index(&Source::PlaylistName("Road Trip".into()), &playlists),
+            1
+        );
+        assert_eq!(default_source_index(&Source::Starred, &playlists), 3);
+        assert_eq!(default_source_index(&Source::All, &playlists), 5);
+        assert_eq!(
+            default_source_index(&Source::Genre("Rock".into()), &playlists),
+            0
+        );
+        assert_eq!(
+            source_for_index(1, &playlists),
+            Some(Source::PlaylistName("Road Trip".into()))
+        );
+        assert_eq!(source_for_index(3, &playlists), Some(Source::Starred));
+        assert_eq!(source_for_index(0, &playlists), None);
+        assert_eq!(source_for_index(99, &playlists), None);
+    }
 
     #[test]
     fn shortcut_requires_left_first_and_fires_once_per_tap() {
