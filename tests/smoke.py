@@ -152,6 +152,8 @@ def main():
                 'username = "smoke"\n'
                 'password = "smoke"\n'
                 'source = "playlist:42"\n'
+                # The smoke test drives next/previous in server order.
+                "shuffle = false\n"
                 "poll_secs = 1\n"
                 "scrobble = true\n"
             )

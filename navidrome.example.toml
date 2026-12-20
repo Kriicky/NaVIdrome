@@ -24,4 +24,5 @@ source = "playlist-name:Your Playlist"
 
 poll_secs = 60      # how often the queue is re-fetched from the server
 random_size = 50    # tracks per random / genre fetch
+shuffle = true      # shuffle playlists (not starred / random / all / genre)
 scrobble = true     # nowPlaying + scrobble at 50% / 4 minutes

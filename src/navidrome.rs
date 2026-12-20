@@ -86,6 +86,7 @@ pub struct Config {
     pub source: Source,
     pub poll_secs: u64,
     pub random_size: usize,
+    pub shuffle: bool,
     pub scrobble: bool,
 }
 
@@ -111,6 +112,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     let mut source = Source::Starred;
     let mut poll_secs: u64 = 60;
     let mut random_size: usize = 50;
+    let mut shuffle = true;
     let mut scrobble = true;
     for (line_no, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -160,6 +162,13 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                     return Err("random_size must be at least 1".into());
                 }
             }
+            "shuffle" => {
+                shuffle = match value.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("shuffle must be true or false, got {value:?}")),
+                };
+            }
             "scrobble" => {
                 scrobble = match value.as_str() {
                     "true" => true,
@@ -170,7 +179,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             other => {
                 return Err(format!(
                     "navidrome.toml line {}: unknown key {other:?} (known: server, username, \
-                     password, token, source, poll_secs, random_size, scrobble)",
+                     password, token, source, poll_secs, random_size, shuffle, scrobble)",
                     line_no + 1
                 ));
             }
@@ -198,6 +207,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         source,
         poll_secs,
         random_size,
+        shuffle,
         scrobble,
     })
 }

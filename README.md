@@ -61,7 +61,7 @@ is re-fetched every `poll_secs`, so playlist edits sync without a restart:
 | `genre:<name>` | Songs by genre |
 | `all` | Whole library, album by album (max 200 albums) |
 
-Tracks play in server order and loop. Next/previous skip in either
+Playlists play shuffled by default (`shuffle = true` in `navidrome.toml`); other sources play in server order. All sources loop. Next/previous skip in either
 direction, and bad or unreachable tracks are skipped and retried on the
 next poll.
 
