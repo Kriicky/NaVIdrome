@@ -119,3 +119,5 @@ The Rust mod is licensed under GPL-3.0-or-later. The mod uses PengVIn's
 Rust SDK, Symphonia, Rubato and image, and the Subsonic API implemented by
 Navidrome. The ZIP includes dependency notices and the GPL text in
 licenses/pengvin-mod/. It contains no game files or music.
+
+Portwatch id: portwatch-verify-jk7vp94nyywu
