@@ -35,7 +35,7 @@ def get(server, endpoint, user, password, token, extra=None):
     with urllib.request.urlopen(url, timeout=10) as response:
         root = ET.fromstring(response.read())
     if root.get("status") == "failed":
-        error = root.find("error")
+        error = root.find(".//{*}error")
         raise SystemExit(f"{endpoint}: {error.get('message') if error is not None else '?'}")
     return root
 
@@ -55,14 +55,14 @@ def main():
     ping = get(args.server, "ping", args.user, args.password, args.token)
     print(f"Connected: {ping.get('serverVersion')} (API {ping.get('version')})")
     root = get(args.server, "getPlaylists", args.user, args.password, args.token)
-    playlists = root.findall(".//playlist")
+    playlists = root.findall(".//{*}playlist")
     if not playlists:
         print("No playlists.")
     for playlist in playlists:
         print(f"  {playlist.get('id'):>10}  {playlist.get('name')}  "
               f"({playlist.get('songCount', '?')} songs)")
     starred = get(args.server, "getStarred", args.user, args.password, args.token)
-    print(f"Starred songs: {len(starred.findall('.//child'))}")
+    print(f"Starred songs: {len(starred.findall('.//{*}child'))}")
     print('Tip: set source = "playlist:<id>" or "playlist-name:<name>" '
           "in navidrome.toml.")
 
