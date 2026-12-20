@@ -55,13 +55,28 @@ impl Registry {
             return Ok(false);
         };
         if let Some(installed) = &self.installed {
-            if installed.manager != manager
-                || s.ptr(manager + TABLE + CUSTOM_SLOT) != Some(installed.station)
-                || !published_counts(s, manager)
-            {
+            let manager_ok = installed.manager == manager;
+            let slot_ok = s.ptr(manager + TABLE + CUSTOM_SLOT) == Some(installed.station);
+            let counts_ok = published_counts(s, manager);
+            if manager_ok && slot_ok && counts_ok {
+                return Ok(true);
+            }
+            // The game may have rebuilt the radio registry (e.g. after a
+            // load), resetting it to stock counts and wiping our entry.
+            // Re-install then; only stop for good if the counts are not
+            // stock, which means the game is doing something unexpected.
+            if stock_counts(s, manager) {
+                s.host.log(
+                    LogLevel::Info,
+                    &format!(
+                        "Radio registry rebuilt (manager {manager_ok}, slot {slot_ok}, \
+                         counts {counts_ok}); re-installing NaVIdrome"
+                    ),
+                );
+                self.installed = None;
+            } else {
                 return Err("radio registry changed");
             }
-            return Ok(true);
         }
 
         let unlocked = self
@@ -114,6 +129,12 @@ fn published_counts(s: &Services, manager: usize) -> bool {
         && s.u32(manager + UNLOCKED) == Some((STOCK_UNLOCKED + 1) as u32)
 }
 
+fn stock_counts(s: &Services, manager: usize) -> bool {
+    s.ptr(s.base + MANAGER) == Some(manager)
+        && s.u32(manager + TOTAL) == Some(STOCK_COUNT as u32)
+        && s.u32(manager + UNLOCKED) == Some(STOCK_UNLOCKED as u32)
+}
+
 struct RadioLock<'a> {
     services: &'a Services,
     manager: usize,
@@ -135,10 +156,7 @@ impl<'a> RadioLock<'a> {
     }
 
     fn stock_counts(&self) -> bool {
-        let s = self.services;
-        s.ptr(s.base + MANAGER) == Some(self.manager)
-            && s.u32(self.manager + TOTAL) == Some(STOCK_COUNT as u32)
-            && s.u32(self.manager + UNLOCKED) == Some(STOCK_UNLOCKED as u32)
+        stock_counts(self.services, self.manager)
     }
 
     fn table(&self) -> Result<Vec<u8>, &'static str> {
