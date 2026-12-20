@@ -201,9 +201,19 @@ impl Track {
     }
 }
 
+/// Salted MD5 (`s` + `p`) is the standard Subsonic form, but some servers
+/// (including the 0.65.0 instance this was built against) reject it while
+/// accepting a plain `p`. The mod negotiates once at startup.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AuthMode {
+    Salted,
+    Plain,
+}
+
 pub struct Client {
     config: Config,
     salts: AtomicU64,
+    auth_mode: AuthMode,
 }
 
 impl Clone for Client {
@@ -211,6 +221,7 @@ impl Clone for Client {
         Self {
             config: self.config.clone(),
             salts: AtomicU64::new(0),
+            auth_mode: self.auth_mode,
         }
     }
 }
@@ -220,7 +231,18 @@ impl Client {
         Self {
             config,
             salts: AtomicU64::new(1),
+            auth_mode: AuthMode::Salted,
         }
+    }
+
+    /// Same config, but send the password as a plain `p` with no salt.
+    pub fn with_plain_auth(mut self) -> Self {
+        self.auth_mode = AuthMode::Plain;
+        self
+    }
+
+    pub fn auth_mode(&self) -> AuthMode {
+        self.auth_mode
     }
 
     pub fn config(&self) -> &Config {
@@ -236,21 +258,27 @@ impl Client {
     }
 
     fn auth_params(&self) -> Vec<(String, String)> {
-        let salt = self.salt();
         let mut params = vec![
             ("u".into(), self.config.username.clone()),
             ("v".into(), API_VERSION.into()),
             ("c".into(), CLIENT.into()),
             ("f".into(), "xml".into()),
-            ("s".into(), salt.clone()),
         ];
         if let Some(token) = &self.config.token {
+            params.push(("s".into(), self.salt()));
             params.push(("t".into(), token.clone()));
         } else if let Some(password) = &self.config.password {
-            params.push((
-                "p".into(),
-                crate::md5::hex_digest(&format!("{password}{salt}")),
-            ));
+            match self.auth_mode {
+                AuthMode::Salted => {
+                    let salt = self.salt();
+                    params.push(("s".into(), salt.clone()));
+                    params.push((
+                        "p".into(),
+                        crate::md5::hex_digest(&format!("{password}{salt}")),
+                    ));
+                }
+                AuthMode::Plain => params.push(("p".into(), password.clone())),
+            }
         }
         params
     }
@@ -713,6 +741,25 @@ mod tests {
         );
         let token_only = parse_config("username = \"x\"\ntoken = \"abc\"\n").unwrap();
         assert_eq!(token_only.token.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn auth_params_use_salted_token_or_plain_password() {
+        let config = parse_config("username = \"demo\"\npassword = \"secret\"\n").unwrap();
+        let salted = Client::new(config.clone()).auth_params();
+        assert!(salted.iter().any(|(k, _)| k == "s"));
+        let p = salted.iter().find(|(k, _)| k == "p").unwrap().1.clone();
+        assert_eq!(p.len(), 32);
+        assert!(!salted.iter().any(|(_, v)| v == "secret"));
+        let plain = Client::new(config).with_plain_auth().auth_params();
+        assert!(!plain.iter().any(|(k, _)| k == "s"));
+        assert_eq!(
+            plain
+                .iter()
+                .find(|(k, _)| k == "p")
+                .map(|(_, v)| v.as_str()),
+            Some("secret")
+        );
     }
 
     #[test]

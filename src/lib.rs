@@ -70,24 +70,51 @@ impl NativeMod for Radio {
         })?;
         let config = navidrome::parse_config(&text)
             .map_err(|e| format!("{}: {e}", config_path.display()))?;
-        let client = Client::new(config.clone());
+        // Negotiate auth once: salted MD5 first, plain `p` as a fallback
+        // (some servers reject salted tokens while accepting plain ones).
+        let mut client = Client::new(config.clone());
         match client.ping() {
             Ok(version) => host.log(
                 LogLevel::Info,
                 &format!(
-                    "NaVIdrome {} connected to {} (server {})",
+                    "NaVIdrome {} connected to {} (server {}, salted MD5 auth)",
                     env!("CARGO_PKG_VERSION"),
                     config.server,
                     version
                 ),
             ),
-            Err(error) => host.log(
-                LogLevel::Warn,
-                &format!(
-                    "NaVIdrome could not reach {} at startup ({error}); retrying in the background",
-                    config.server
-                ),
-            ),
+            Err(salted_error) => {
+                let plain = Client::new(config.clone()).with_plain_auth();
+                match plain.ping() {
+                    Ok(version) => {
+                        host.log(
+                            LogLevel::Warn,
+                            &format!(
+                                "Salted MD5 auth rejected ({salted_error}); using plain \
+                                 password auth instead"
+                            ),
+                        );
+                        host.log(
+                            LogLevel::Info,
+                            &format!(
+                                "NaVIdrome {} connected to {} (server {}, plain auth)",
+                                env!("CARGO_PKG_VERSION"),
+                                config.server,
+                                version
+                            ),
+                        );
+                        client = plain;
+                    }
+                    Err(plain_error) => host.log(
+                        LogLevel::Warn,
+                        &format!(
+                            "NaVIdrome could not reach {} at startup (salted: {salted_error}; \
+                             plain: {plain_error}); retrying in the background",
+                            config.server
+                        ),
+                    ),
+                }
+            }
         }
         let data_dir = host.data_dir();
         let cache_dir = if data_dir.is_empty() {

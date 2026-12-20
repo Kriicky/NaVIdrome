@@ -28,15 +28,23 @@ def auth_params(user, password, token=None):
     return params
 
 
-def get(server, endpoint, user, password, token, extra=None):
-    params = auth_params(user, password, token)
+def get(server, endpoint, user, password, token, extra=None, plain=False):
+    if plain:
+        params = {"u": user, "v": "1.16.1", "c": "list-playlists", "f": "xml",
+                  "p": password or ""}
+    else:
+        params = auth_params(user, password, token)
     params.update(extra or {})
     url = f"{server.rstrip('/')}/rest/{endpoint}.view?{urllib.parse.urlencode(params)}"
     with urllib.request.urlopen(url, timeout=10) as response:
         root = ET.fromstring(response.read())
     if root.get("status") == "failed":
         error = root.find(".//{*}error")
-        raise SystemExit(f"{endpoint}: {error.get('message') if error is not None else '?'}")
+        message = error.get('message') if error is not None else '?'
+        if not plain and message == "Wrong username or password" and password:
+            print("Salted MD5 auth rejected; falling back to plain password auth.")
+            return get(server, endpoint, user, password, token, extra, plain=True)
+        raise SystemExit(f"{endpoint}: {message}")
     return root
 
 
