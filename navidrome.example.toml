@@ -1,8 +1,9 @@
 # NaVIdrome configuration — copy to navidrome.toml in this folder
 # (navidrome/<package dir>), fill in your details, and restart the game.
-# The password is sent only as a salted MD5 token (Subsonic auth); it is
-# never sent in clear. This file is not included in update ZIPs, so
-# extracting an update over it keeps your settings.
+# The password is sent as a salted MD5 token (Subsonic auth); if the
+# server rejects salted tokens, the mod falls back to a plain `p`.
+# This file is not included in update ZIPs, so extracting an update over
+# it keeps your settings.
 
 # Your Navidrome server. Plain HTTP only (Tailscale) — no TLS support yet.
 server = "http://192.168.1.10:4533"
