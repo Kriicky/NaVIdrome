@@ -20,6 +20,7 @@ pub(super) struct Registry {
     index: u64,
     pub(super) stopped: bool,
     installed: Option<Installation>,
+    mismatch_logged: bool,
 }
 
 struct Installation {
@@ -42,6 +43,7 @@ impl Registry {
             index: find("AUDIO::GET_PLAYER_RADIO_STATION_INDEX")?,
             stopped: false,
             installed: None,
+            mismatch_logged: false,
         })
     }
 
@@ -59,12 +61,14 @@ impl Registry {
             let slot_ok = s.ptr(manager + TABLE + CUSTOM_SLOT) == Some(installed.station);
             let counts_ok = published_counts(s, manager);
             if manager_ok && slot_ok && counts_ok {
+                self.mismatch_logged = false;
                 return Ok(true);
             }
             // The game may have rebuilt the radio registry (e.g. after a
             // load), resetting it to stock counts and wiping our entry.
-            // Re-install then; only stop for good if the counts are not
-            // stock, which means the game is doing something unexpected.
+            // Re-install then. If the counts are neither published nor
+            // stock, the game is mid-rebuild: wait and retry next tick
+            // instead of stopping for good.
             if stock_counts(s, manager) {
                 s.host.log(
                     LogLevel::Info,
@@ -74,8 +78,26 @@ impl Registry {
                     ),
                 );
                 self.installed = None;
-            } else {
+                self.mismatch_logged = false;
+            } else if counts_ok {
+                // Counts are published but the slot or manager moved: a
+                // foreign change, not a rebuild. Stop rather than fight it.
                 return Err("radio registry changed");
+            } else {
+                if !self.mismatch_logged {
+                    self.mismatch_logged = true;
+                    s.host.log(
+                        LogLevel::Warn,
+                        &format!(
+                            "Radio registry mismatch (manager {manager_ok}, slot {slot_ok}, \
+                             published counts {counts_ok}; total {:?}, unlocked {:?}); \
+                             retrying",
+                            s.u32(manager + TOTAL),
+                            s.u32(manager + UNLOCKED),
+                        ),
+                    );
+                }
+                return Ok(false);
             }
         }
 
