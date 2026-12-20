@@ -34,6 +34,12 @@ and playback scrobbles back to the server.
 Use only one mod that adds a radio station at a time. PengVIn's Spotify
 Radio example needs the same slot.
 
+PengVIn's game process runs in a loopback-only network namespace, so all
+network I/O goes through the bundled `navidrome-bridge` helper program,
+started on the host via the programs API (`network = true` in `mod.toml`)
+and talking to the mod over pipes. If the helper cannot start, the mod
+falls back to direct HTTP (e.g. in the mock-host smoke test).
+
 ## Sources
 
 `source` in `navidrome.toml` picks the queue. The queue is re-fetched every
