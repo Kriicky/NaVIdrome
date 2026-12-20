@@ -112,7 +112,20 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             ));
         };
         let key = key.trim();
-        let value = unquote(value.trim());
+        // Strip an inline comment, but not a '#' inside a quoted value.
+        let mut value = value.trim();
+        let mut in_quote = false;
+        for (i, ch) in value.char_indices() {
+            match ch {
+                '"' | '\'' => in_quote = !in_quote,
+                '#' if !in_quote => {
+                    value = value[..i].trim_end();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let value = unquote(value);
         match key {
             "server" => server = value,
             "username" => username = Some(value),
@@ -721,6 +734,18 @@ mod tests {
         );
         assert!(Source::parse("playlist:").is_err());
         assert!(Source::parse("bogus").is_err());
+    }
+
+    #[test]
+    fn config_strips_inline_comments_but_not_quoted_hashes() {
+        let config = parse_config(
+            "username = \"kri#cky\" # the user\npassword = \"secret\" # pw\npoll_secs = 30 # seconds\nrandom_size = 10\nscrobble = false # off\n",
+        )
+        .unwrap();
+        assert_eq!(config.username, "kri#cky");
+        assert_eq!(config.poll_secs, 30);
+        assert_eq!(config.random_size, 10);
+        assert!(!config.scrobble);
     }
 
     #[test]
