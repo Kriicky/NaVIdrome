@@ -274,15 +274,15 @@ impl Client {
             ));
         }
         let text = String::from_utf8_lossy(&response.body).into_owned();
-        if let Some(attrs) = element_attrs(&text, "subsonic-response") {
-            if get_attr(&attrs, "status").is_some_and(|s| s == "failed") {
-                let error = element_attrs(&text, "error").unwrap_or_default();
-                return Err(format!(
-                    "{endpoint}: server error {}: {}",
-                    get_attr(&error, "code").unwrap_or("?"),
-                    get_attr(&error, "message").unwrap_or("unknown")
-                ));
-            }
+        if let Some(attrs) = element_attrs(&text, "subsonic-response")
+            && get_attr(&attrs, "status").is_some_and(|s| s == "failed")
+        {
+            let error = element_attrs(&text, "error").unwrap_or_default();
+            return Err(format!(
+                "{endpoint}: server error {}: {}",
+                get_attr(&error, "code").unwrap_or("?"),
+                get_attr(&error, "message").unwrap_or("unknown")
+            ));
         }
         Ok(text)
     }
@@ -347,11 +347,8 @@ impl Client {
 
     fn get_playlist(&self, id: &str) -> Result<Vec<Track>, String> {
         let text = self.get_xml("getPlaylist.view", &[("id".into(), id.into())])?;
-        let tracks = parse_tracks(&text);
-        if tracks.is_empty() {
-            return Err(format!("Playlist {id} returned no playable tracks"));
-        }
-        Ok(tracks)
+        // An empty playlist is a valid state (the player announces it), not an error.
+        Ok(parse_tracks(&text))
     }
 
     fn fetch_all(&self) -> Result<Vec<Track>, String> {
@@ -402,10 +399,10 @@ impl Client {
             track.suffix.to_ascii_lowercase()
         };
         let target = cache_dir.join(format!("{key}.{suffix}"));
-        if let Ok(meta) = std::fs::metadata(&target) {
-            if meta.len() > 0 {
-                return Ok(target);
-            }
+        if let Ok(meta) = std::fs::metadata(&target)
+            && meta.len() > 0
+        {
+            return Ok(target);
         }
         let response = http::get(
             &self.url("stream.view", &[("id".into(), track.id.clone())]),

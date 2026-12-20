@@ -1,0 +1,26 @@
+# NaVIdrome configuration — copy to navidrome.toml in this folder
+# (navidrome/<package dir>), fill in your details, and restart the game.
+# The password is sent only as a salted MD5 token (Subsonic auth); it is
+# never sent in clear. This file is not included in update ZIPs, so
+# extracting an update over it keeps your settings.
+
+# Your Navidrome server. Plain HTTP only (Tailscale) — no TLS support yet.
+server = "http://192.168.1.10:4533"
+
+username = "your-username"
+password = "your-password"
+# token = "your-api-token"   # alternative: use a token instead of password
+
+# What the station plays. One of:
+#   playlist:<id>              e.g. playlist:42
+#   playlist-name:<name>       resolved by name on every poll
+#   starred                    your starred songs
+#   random                     shuffled; reshuffles every 20 polls
+#   genre:<name>               e.g. genre:Rock
+#   all                        whole library, album by album (max 200 albums)
+# Find playlist IDs with:  python3 tools/list_playlists.py
+source = "playlist-name:Your Playlist"
+
+poll_secs = 60      # how often the queue is re-fetched from the server
+random_size = 50    # tracks per random / genre fetch
+scrobble = true     # nowPlaying + scrobble at 50% / 4 minutes

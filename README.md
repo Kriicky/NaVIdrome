@@ -1,41 +1,93 @@
 <img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/a7d95ae9-455e-4ecf-a255-40e50ac1733f" />
 
-## Custom Radio for PengVIn
+## NaVIdrome for PengVIn
 
-Custom Radio 0.2.3 adds a 23rd radio station for music on your PC. This Linux x86-64 preview targets GTA VI 1.0.2.1 and PengVIn mod ABI 1.4. It needs no separate VISE install or external audio player.
+NaVIdrome 0.1.0 adds a 23rd radio station fed by a [Navidrome](https://www.navidrome.org)
+server instead of a local folder. This Linux x86-64 preview targets GTA VI
+1.0.2.1 and PengVIn mod ABI 1.4. It needs no separate VISE install or external
+audio player, and talks plain HTTP — ideal for a server on Tailscale.
+
+It is a fork of [pengvin-custom-radio](https://github.com/Atitla/pengvin-custom-radio):
+the station registration, wheel, receiver detection and Symphonia decode
+pipeline are unchanged. The folder scanner is replaced by a Subsonic API
+client, tracks are downloaded into a local cache in their original format,
+and playback scrobbles back to the server.
 
 ## Install
 
 1. Close the game. Find your mods folder in **PengVIn Launcher → Mods**.
-2. Extract the ZIP directly there. You should see `custom-radio/mod.toml`, `custom-radio/libcustom_radio.so` and an empty **Custom Radio Music** folder beside `custom-radio`.
-3. Put your music in **Custom Radio Music**. Album subfolders work. To use an existing library instead, create `custom-radio/music-folder.txt` with its full Linux path on one line, for example `/home/you/Music`. Use the actual path without quotes or `~`. Restart after changing this file.
-4. Enable **Custom Radio** in the launcher and start the game normally. Turn on a vehicle radio, headphones, or an in world radio and select **Custom Radio** at the end of the station list.
+2. Extract the ZIP directly there. You should see `navidrome/mod.toml`,
+   `navidrome/libnavidrome.so` and `navidrome/navidrome.example.toml`.
+3. Copy the example to `navidrome/navidrome.toml` and fill in your server,
+   username and password. Find playlist IDs with:
 
-Use only one mod that adds a radio station at a time. PengVIn’s Spotify Radio example needs the same slot. If the stock list is incompatible, Custom Radio leaves it alone.
+   ```sh
+   python3 tools/list_playlists.py   # from this repository
+   ```
+
+   The password is sent only as a salted MD5 token (Subsonic auth), never in
+   clear. The config file is *not* overwritten by update ZIPs.
+4. Enable **NaVIdrome** in the launcher and start the game normally. Turn on
+   a vehicle radio, headphones, or an in-world radio and select **NaVIdrome**
+   at the end of the station list.
+
+Use only one mod that adds a radio station at a time. PengVIn's Spotify
+Radio example needs the same slot.
+
+## Sources
+
+`source` in `navidrome.toml` picks the queue. The queue is re-fetched every
+`poll_secs` (default 60), so playlist edits sync without a restart:
+
+| Source | Meaning |
+| --- | --- |
+| `playlist:<id>` | One playlist by ID (stable if renamed) |
+| `playlist-name:<name>` | One playlist, resolved by name each poll |
+| `starred` | Your starred songs |
+| `random` | Shuffled `getRandomSongs`; reshuffles every 20 polls |
+| `genre:<name>` | Songs by genre |
+| `all` | Whole library, album by album (max 200 albums) |
+
+Tracks play in server order and loop. Next/previous skip in either
+direction, and bad or unreachable tracks are skipped and retried on the
+next poll.
+
+## Scrobbling
+
+With `scrobble = true` (default) the mod sends `nowPlaying` when a track
+starts and a `scrobble` submission once half the track has played, or four
+minutes in, whichever comes first — the usual Subsonic rule. Scrobbles land
+in Navidrome's play history (and in plugins that read it, e.g.
+navidrome-wrapped).
+
+## Audio
+
+Tracks are fetched with `stream.view` in their **original format** (no
+transcoding) and cached under the mod's data directory
+(`navidrome-cache/`). Cached tracks play instantly on repeat visits; delete
+that folder to clear the cache. Supported codecs are the same as the
+reference mod: MP3, FLAC, PCM WAV, Ogg Vorbis, AAC and AAC in M4A.
+Cover art comes from `getCoverArt`.
 
 ## Controls
 
-- Press **Ctrl + Left** for the previous song or **Ctrl + Right** for the next.
-- On Xbox, hold **D-pad Left** first, then tap **X** for previous or **B** for next. You can keep Left held for repeated taps. These shortcuts are on by default and separate from the two controller bindings, which start unbound.
-- Hold **D-pad Left** first, then squeeze **RT** to fast-forward or **LT** to rewind.
-- Under **Pause → Settings → PengVIn → Mods**, turn off **D-pad Left shortcuts** to use custom bindings only. PengVIn remembers saved bindings across updates.
-- Turn off **Gameplay notifications** (on by default) to hide song and empty-folder notices.
-- You can also adjust volume or turn off **Play local music** there. To remove the station, disable the package in the launcher before starting the game.
+Same as the reference mod:
 
-## Music
-
-- Tracks play in path order and loop.
-- The scanner checks once per second. New or replaced files need two matching scans. It skips hidden entries and nested symlinks. The mod never edits or deletes songs.
-- Supports common mono and stereo MP3, FLAC, PCM WAV, Ogg Vorbis, AAC and AAC in M4A. Unsupported codecs or broken tracks are skipped. Check `.pengvin/logs/custom-radio.log` under the mods folder for the music path, track count and errors.
-- Playback uses a separate PengVIn audio stream. This build has no game-world acoustics or streaming services.
-
-To update, extract the new ZIP over the same files. To uninstall, close the game and remove only the **custom-radio** package directory.
+- **Ctrl + Left / Right** for previous / next song.
+- On Xbox, hold **D-pad Left** first, then tap **X** for previous or **B**
+  for next. Hold **D-pad Left** and squeeze **RT** to fast-forward or **LT**
+  to rewind.
+- Under **Pause → Settings → PengVIn → Mods**, toggle D-pad shortcuts,
+  volume, gameplay notifications and playback.
 
 ## Build from source
 
-Use Linux x86-64, Rust with Cargo (tested with 1.99.1), and Python 3. Place a PengVIn source checkout beside this repository, with its SDK at `../PengVIn/crates/pengvin-mod`. The tested revision is `bd66bedcb0c35edd55cee7e90a3a0a9e207dce47` from Radicle repository `rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b`. The smoke test also uses PengVIn’s station example and FFmpeg to simulate the wheel and generate test tracks.
-
-Run these commands from the mod repository.
+Use Linux x86-64, Rust with Cargo (tested with 1.100), Python 3 and
+FFmpeg for the smoke test. Place a PengVIn source checkout beside this
+repository, with its SDK at `../PengVIn/crates/pengvin-mod`. The tested
+revision is `bd66bedcb0c35edd55cee7e90a3a0a9e207dce47`. The smoke test
+runs the release ELF in the SDK's mock host against a Python mock
+Subsonic server serving generated sine-wave tracks.
 
 ```sh
 cargo test --locked
@@ -43,8 +95,14 @@ python3 tests/smoke.py
 python3 package.py
 ```
 
-The installer archive is written to `../custom-radio-linux-x86_64.zip`. Use that ZIP for installation. GitHub’s source archive contains the source code only.
+The installer archive is written to `../navidrome-linux-x86_64.zip`.
 
 ## Credits
 
-The original [GTA6 Custom Radio project](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) inspired this port. The Rust mod is licensed under GPL-3.0-or-later. The mod uses PengVIn’s Rust SDK, Symphonia, Rubato and image. The ZIP includes dependency notices and the GPL text in licenses/pengvin-mod/. It contains no game files or music.
+Forked from [Atitla/pengvin-custom-radio](https://github.com/Atitla/pengvin-custom-radio),
+which was inspired by the
+[original GTA6 Custom Radio project](https://github.com/kunaiss/GTA-6-Custom-Radio-Station).
+The Rust mod is licensed under GPL-3.0-or-later. The mod uses PengVIn's
+Rust SDK, Symphonia, Rubato and image, and the Subsonic API implemented by
+Navidrome. The ZIP includes dependency notices and the GPL text in
+licenses/pengvin-mod/. It contains no game files or music.

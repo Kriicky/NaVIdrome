@@ -27,7 +27,7 @@ pub fn hex_digest(input: &str) -> String {
     msg.extend_from_slice(&(input.len() as u64 * 8).to_le_bytes());
 
     let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476);
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut m = [0u32; 16];
         for (i, word) in m.iter_mut().enumerate() {
             *word = u32::from_le_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());

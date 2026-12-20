@@ -1,12 +1,10 @@
 /target/
 __pycache__/
 
-# Local library, player settings and build artifacts
-/music-folder.txt
-/Custom Radio Music/
-/.pengvin/
+# Local config (contains your password) and build artifacts
+/navidrome.toml
+/*.zip
 *.so
-*.zip
 *.flac
 *.mp3
 *.wav

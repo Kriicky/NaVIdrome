@@ -212,7 +212,7 @@ fn check_label() {
     let name = unsafe { *(regs.rax as *const usize).add(1) };
     assert_eq!(
         unsafe { std::ffi::CStr::from_ptr(name as *const i8) }.to_bytes(),
-        b"Custom Radio"
+        b"NaVIdrome"
     );
 }
 static BAR: Mutex<Vec<(f32, f32, f32)>> = Mutex::new(Vec::new());

@@ -316,7 +316,8 @@ fn radio_smoke() {
     host.memory.write = write_mem;
     host.memory.call_win64 = call;
     host.hooks.stage_entry = stage;
-    host.mod_dir = Utf8::new("mods/custom-radio");
+    host.mod_dir = Utf8::new("mods/navidrome");
+    host.data_dir = Utf8::new("mods/navidrome-data");
     host.natives.resolve = resolve;
     host.natives.exists = exists;
     host.natives.invoke = invoke;
@@ -337,7 +338,7 @@ fn radio_smoke() {
     host.audio.stream_close = close;
     host.toast = toast;
     let mut cb = ModCallbacks::default();
-    let lib = unsafe { dlopen(c"./libcustom_radio.so".as_ptr(), 2) };
+    let lib = unsafe { dlopen(c"./libnavidrome.so".as_ptr(), 2) };
     assert!(!lib.is_null());
     let sym = unsafe { dlsym(lib, c"pengvin_mod_entry".as_ptr()) };
     assert!(!sym.is_null());
@@ -383,7 +384,7 @@ fn radio_smoke() {
         draw(&cb);
         assert_eq!(
             TITLES.lock().unwrap().pop().as_deref(),
-            Some("Custom Radio · Previous song — Ctrl+G")
+            Some("NaVIdrome · Previous song — Ctrl+G")
         );
         draw(&cb);
         assert!(TITLES.lock().unwrap().is_empty());
@@ -418,20 +419,14 @@ fn radio_smoke() {
         tick(Car, 4);
         assert_eq!(
             TITLES.lock().unwrap().pop().as_deref(),
-            Some("Custom Radio · Music folder is empty")
+            Some("NaVIdrome · No tracks in source")
         );
         NOTIFICATIONS.store(false, SeqCst);
 
-        std::fs::create_dir("mods/Custom Radio Music/album").unwrap();
-        std::fs::write("mods/Custom Radio Music/album/00.mp3", b"broken").unwrap();
+        // Switch the mock Subsonic server from an empty playlist to the full
+        // one (broken track first, then one track per supported format).
+        std::fs::write("playlist-state", "full").unwrap();
         let formats = ["wav", "flac", "mp3", "ogg", "m4a", "aac"];
-        for (i, ext) in formats.iter().enumerate() {
-            std::fs::copy(
-                format!("tone.{ext}"),
-                format!("mods/Custom Radio Music/album/{i} L’été à Liège.{ext}"),
-            )
-            .unwrap();
-        }
         tick(Stock, 115);
         assert_eq!(SAMPLES.load(SeqCst), 0);
         tick(OffWithIndex, 4); // Off, but retaining the custom index
@@ -451,7 +446,7 @@ fn radio_smoke() {
         assert_eq!(label, "0:01 / 0:02");
         assert!(x > bar[1].0 + bar[1].2 && align == 2);
         let (title, center, top) = TRACK_TITLE.lock().unwrap().clone().unwrap();
-        assert_eq!(title, "0 L'ete a Liege");
+        assert_eq!(title, "Smoke – 0 L'ete a Liege");
         assert!((center - 960.).abs() < 0.1);
         assert!(top > bar[0].1 + 26.); // 16 px text and 10 px vertical padding
         // Start halfway through the WAV and hear 2048 output frames at each speed.
@@ -529,12 +524,13 @@ fn radio_smoke() {
             assert_eq!(PAUSED.load(SeqCst), 1);
             LOGO.store(0, SeqCst);
             draw(&cb);
-            assert!(LOGO.load(SeqCst) > 30);
+            // Either the MOD logo or fetched cover art is drawn on the tile.
+            assert!(LOGO.load(SeqCst) > 30 || ART.load(SeqCst) > 0);
             tick(state, 5);
             assert_eq!(PAUSED.load(SeqCst), 0, "source {state:?}");
             draw(&cb);
             assert!(TIME.lock().unwrap().is_some());
-            assert_eq!(TRACK_TITLE.lock().unwrap().as_ref().unwrap().0, "0 L'ete a Liege");
+            assert_eq!(TRACK_TITLE.lock().unwrap().as_ref().unwrap().0, "Smoke – 0 L'ete a Liege");
         }
         assert_eq!(GAIN.load(SeqCst), 30); // half of the configured 60% at 21 m
         tick(Phone, 4);
@@ -579,7 +575,7 @@ fn radio_smoke() {
         tick(Car, 4);
         assert!(TITLES.lock().unwrap().last().unwrap().ends_with("5 L'ete a Liege"));
         draw(&cb);
-        assert_eq!(TRACK_TITLE.lock().unwrap().as_ref().unwrap().0, "5 L'ete a Liege");
+        assert_eq!(TRACK_TITLE.lock().unwrap().as_ref().unwrap().0, "Smoke – 5 L'ete a Liege");
         let before_next = TITLES.lock().unwrap().len();
         assert_eq!(sample(left), 0);
         assert_eq!(sample(left | input::PAD_B), input::PAD_B);
@@ -600,7 +596,7 @@ fn radio_smoke() {
         assert!(
             log.entries()
                 .iter()
-                .any(|(_, line)| line.contains("Skipping") && line.contains("00.mp3"))
+                .any(|(_, line)| line.contains("Skipping") && line.contains("broken"))
         );
         for i in 0..formats.len() {
             assert!(
@@ -610,8 +606,8 @@ fn radio_smoke() {
             );
         }
         assert!(SAMPLES.load(SeqCst) > 90000);
-        std::fs::remove_dir_all("mods/Custom Radio Music/album").unwrap();
-        tick(Car, 60);
+        std::fs::write("playlist-state", "empty").unwrap();
+        tick(Car, 90);
         let after = SAMPLES.load(SeqCst);
         tick(Car, 6);
         LOGO.store(0, SeqCst);

@@ -25,10 +25,6 @@ impl Playlist {
         self.tracks.is_empty()
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.tracks.len()
-    }
-
     pub(super) fn current(&self) -> Option<&Track> {
         self.cursor.and_then(|i| self.tracks.get(i))
     }

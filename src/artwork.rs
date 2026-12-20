@@ -33,10 +33,7 @@ fn thumbnail(data: &[u8]) -> Option<Vec<u8>> {
 
 fn cover(client: &Client, track: &Track) -> Option<Vec<u8>> {
     // Prefer the track's own cover, falling back to its album's.
-    let id = track
-        .cover_art
-        .as_deref()
-        .or_else(|| track.album_id.as_deref())?;
+    let id = track.cover_art.as_deref().or(track.album_id.as_deref())?;
     client.cover_art(id).ok().and_then(|data| thumbnail(&data))
 }
 

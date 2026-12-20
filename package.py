@@ -45,7 +45,6 @@ def build(archive):
     with zipfile.ZipFile(
         staged, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
     ) as bundle:
-        bundle.mkdir("Custom Radio Music/")
         for path in [ROOT / "mod.toml", ROOT / "README.md", ROOT / "navidrome.example.toml", library]:
             bundle.write(path, f"{NAME}/{path.name}")
         add_notices(bundle, meta["packages"])
