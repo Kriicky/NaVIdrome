@@ -241,10 +241,6 @@ impl Client {
         self
     }
 
-    pub fn auth_mode(&self) -> AuthMode {
-        self.auth_mode
-    }
-
     pub fn config(&self) -> &Config {
         &self.config
     }
