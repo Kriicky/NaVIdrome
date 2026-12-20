@@ -38,14 +38,16 @@ def build(archive):
         ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT
     )
     meta = json.loads(metadata)
-    library = Path(meta["target_directory"]) / "release/libnavidrome.so"
+    target = Path(meta["target_directory"]) / "release"
+    library = target / "libnavidrome.so"
+    bridge = target / "navidrome-bridge"
 
     # Replace the previous installer only after the new ZIP closes successfully.
     staged = archive.with_suffix(".zip.tmp")
     with zipfile.ZipFile(
         staged, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
     ) as bundle:
-        for path in [ROOT / "mod.toml", ROOT / "README.md", ROOT / "navidrome.example.toml", library]:
+        for path in [ROOT / "mod.toml", ROOT / "README.md", ROOT / "navidrome.example.toml", library, bridge]:
             bundle.write(path, f"{NAME}/{path.name}")
         add_notices(bundle, meta["packages"])
     staged.replace(archive)

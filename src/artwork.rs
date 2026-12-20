@@ -5,7 +5,8 @@ use std::sync::mpsc::Receiver;
 use image::{ImageFormat, ImageReader, imageops::FilterType};
 use pengvin_mod::{Host, LogLevel};
 
-use crate::navidrome::{Client, Track};
+use crate::bridge::Shared;
+use crate::navidrome::Track;
 use crate::station::wheel;
 
 pub const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
@@ -31,16 +32,21 @@ fn thumbnail(data: &[u8]) -> Option<Vec<u8>> {
     Some(png.into_inner())
 }
 
-fn cover(client: &Client, track: &Track) -> Option<Vec<u8>> {
+fn cover(bridge: &mut Shared, track: &Track) -> Option<Vec<u8>> {
     // Prefer the track's own cover, falling back to its album's.
     let id = track.cover_art.as_deref().or(track.album_id.as_deref())?;
-    client.cover_art(id).ok().and_then(|data| thumbnail(&data))
+    bridge
+        .lock()
+        .ok()?
+        .cover_bytes(id)
+        .ok()
+        .and_then(|data| thumbnail(&data))
 }
 
-pub fn run(host: Host, requests: Receiver<Option<Track>>, client: Client) {
+pub fn run(host: Host, requests: Receiver<Option<Track>>, mut bridge: Shared) {
     while let Ok(track) = requests.recv() {
         // Leave the previous cover on screen until the replacement is ready.
-        let bytes = latest_cover(track, &requests, |track| cover(&client, track));
+        let bytes = latest_cover(track, &requests, |track| cover(&mut bridge, track));
         let message = if bytes.is_empty() {
             "No usable cover, using MOD logo"
         } else {
@@ -54,15 +60,17 @@ pub fn run(host: Host, requests: Receiver<Option<Track>>, client: Client) {
 fn latest_cover(
     mut track: Option<Track>,
     requests: &Receiver<Option<Track>>,
-    load: impl Fn(&Track) -> Option<Vec<u8>> + std::panic::RefUnwindSafe,
+    mut load: impl FnMut(&Track) -> Option<Vec<u8>> + std::panic::RefUnwindSafe,
 ) -> Vec<u8> {
     loop {
         for latest in requests.try_iter() {
             track = latest;
         }
-        let bytes = track
-            .as_ref()
-            .and_then(|track| std::panic::catch_unwind(|| load(track)).ok().flatten());
+        let bytes = track.as_ref().and_then(|track| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(track)))
+                .ok()
+                .flatten()
+        });
         // A skip during decoding supersedes even a failed or missing cover.
         match requests.try_recv() {
             Ok(newer) => track = newer,

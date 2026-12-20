@@ -8,7 +8,12 @@ license = "GPL-3.0-or-later"
 [lib]
 crate-type = ["cdylib"]
 
+[[bin]]
+name = "navidrome-bridge"
+path = "src/bin/navidrome-bridge.rs"
+
 [dependencies]
+libc = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 rubato = { version = "0.16.2", default-features = false }
 pengvin-mod = { path = "../PengVIn/crates/pengvin-mod" }

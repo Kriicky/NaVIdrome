@@ -4,3 +4,4 @@ description = "Play Navidrome playlists on vehicle radios, headphones, phone rad
 library = "libnavidrome.so"
 enabled = false
 abi = "1.4"
+network = true

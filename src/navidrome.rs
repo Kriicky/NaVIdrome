@@ -9,7 +9,6 @@
 //! a local file, so the existing Symphonia decoder (and its rewind seek)
 //! works unchanged.
 
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -217,6 +216,7 @@ impl Track {
 /// Salted MD5 (`s` + `p`) is the standard Subsonic form, but some servers
 /// (including the 0.65.0 instance this was built against) reject it while
 /// accepting a plain `p`. The mod negotiates once at startup.
+#[allow(dead_code)] // Plain is only used by the bridge binary
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AuthMode {
     Salted,
@@ -249,13 +249,10 @@ impl Client {
     }
 
     /// Same config, but send the password as a plain `p` with no salt.
+    #[allow(dead_code)] // Used by the bridge binary
     pub fn with_plain_auth(mut self) -> Self {
         self.auth_mode = AuthMode::Plain;
         self
-    }
-
-    pub fn config(&self) -> &Config {
-        &self.config
     }
 
     fn salt(&self) -> String {
@@ -331,9 +328,12 @@ impl Client {
             .unwrap_or_else(|| "unknown".into()))
     }
 
-    pub fn fetch_source(&self) -> Result<Vec<Track>, String> {
+    /// Raw XML for the configured source, so the mod and the helper program
+    /// share one parsing path. `All` synthesizes one document of `<child>`
+    /// elements from every album.
+    pub fn source_xml(&self) -> Result<String, String> {
         match &self.config.source {
-            Source::Playlist(id) => self.get_playlist(id),
+            Source::Playlist(id) => self.get_playlist_xml(id),
             Source::PlaylistName(name) => {
                 let playlists = self.get_playlists()?;
                 let found = playlists
@@ -350,30 +350,21 @@ impl Client {
                                 .join(", ")
                         )
                     })?;
-                self.get_playlist(&found.0)
+                self.get_playlist_xml(&found.0)
             }
-            Source::Starred => {
-                let text = self.get_xml("getStarred.view", &[])?;
-                Ok(parse_tracks(&text))
-            }
-            Source::Random => {
-                let text = self.get_xml(
-                    "getRandomSongs.view",
-                    &[("size".into(), self.config.random_size.to_string())],
-                )?;
-                Ok(parse_tracks(&text))
-            }
-            Source::Genre(name) => {
-                let text = self.get_xml(
-                    "getSongsByGenre.view",
-                    &[
-                        ("genre".into(), name.clone()),
-                        ("size".into(), self.config.random_size.to_string()),
-                    ],
-                )?;
-                Ok(parse_tracks(&text))
-            }
-            Source::All => self.fetch_all(),
+            Source::Starred => self.get_xml("getStarred.view", &[]),
+            Source::Random => self.get_xml(
+                "getRandomSongs.view",
+                &[("size".into(), self.config.random_size.to_string())],
+            ),
+            Source::Genre(name) => self.get_xml(
+                "getSongsByGenre.view",
+                &[
+                    ("genre".into(), name.clone()),
+                    ("size".into(), self.config.random_size.to_string()),
+                ],
+            ),
+            Source::All => self.fetch_all_xml(),
         }
     }
 
@@ -382,16 +373,15 @@ impl Client {
         Ok(parse_playlists(&text))
     }
 
-    fn get_playlist(&self, id: &str) -> Result<Vec<Track>, String> {
-        let text = self.get_xml("getPlaylist.view", &[("id".into(), id.into())])?;
+    fn get_playlist_xml(&self, id: &str) -> Result<String, String> {
         // An empty playlist is a valid state (the player announces it), not an error.
-        Ok(parse_tracks(&text))
+        self.get_xml("getPlaylist.view", &[("id".into(), id.into())])
     }
 
-    fn fetch_all(&self) -> Result<Vec<Track>, String> {
+    fn fetch_all_xml(&self) -> Result<String, String> {
         const PAGE: usize = 100;
         const MAX_ALBUMS: usize = 200;
-        let mut tracks = Vec::new();
+        let mut children = Vec::new();
         let mut offset = 0usize;
         loop {
             let text = self.get_xml(
@@ -408,61 +398,35 @@ impl Client {
             }
             for album_id in &albums {
                 let text = self.get_xml("getAlbum.view", &[("id".into(), album_id.clone())])?;
-                tracks.extend(parse_tracks(&text));
+                children.extend(find_elements(&text, "child").into_iter().map(str::to_owned));
             }
             offset += albums.len();
             if albums.len() < PAGE || offset >= MAX_ALBUMS {
                 break;
             }
         }
-        if tracks.is_empty() {
-            return Err("Library returned no playable tracks".into());
-        }
-        Ok(tracks)
+        Ok(format!(
+            "<subsonic-response status=\"ok\">{}</subsonic-response>",
+            children.join("")
+        ))
     }
 
-    /// Download (or reuse the cache for) a track's original-format audio.
-    pub fn download_track(&self, track: &Track, cache_dir: &Path) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(cache_dir)
-            .map_err(|e| format!("Cannot create cache {}: {e}", cache_dir.display()))?;
-        let key: String = track
-            .id
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let suffix = if track.suffix.is_empty() {
-            "bin".to_owned()
-        } else {
-            track.suffix.to_ascii_lowercase()
-        };
-        let target = cache_dir.join(format!("{key}.{suffix}"));
-        if let Ok(meta) = std::fs::metadata(&target)
-            && meta.len() > 0
-        {
-            return Ok(target);
-        }
+    /// Original-format audio bytes for one track (caching is the caller's job).
+    pub fn fetch_track_bytes(&self, id: &str) -> Result<Vec<u8>, String> {
         let response = http::get(
-            &self.url("stream.view", &[("id".into(), track.id.clone())]),
+            &self.url("stream.view", &[("id".into(), id.into())]),
             REQUEST_TIMEOUT,
         )?;
         if response.status != 200 {
             return Err(format!(
-                "stream.view for track {}: HTTP {}",
-                track.id, response.status
+                "stream.view for track {id}: HTTP {}",
+                response.status
             ));
         }
         if response.body.is_empty() {
-            return Err(format!(
-                "stream.view for track {} returned no audio",
-                track.id
-            ));
+            return Err(format!("stream.view for track {id} returned no audio"));
         }
-        let staged = target.with_extension(format!("{suffix}.part"));
-        std::fs::write(&staged, &response.body)
-            .map_err(|e| format!("Cannot write cache file {}: {e}", staged.display()))?;
-        std::fs::rename(&staged, &target)
-            .map_err(|e| format!("Cannot publish cache file {}: {e}", target.display()))?;
-        Ok(target)
+        Ok(response.body)
     }
 
     pub fn cover_art(&self, id: &str) -> Result<Vec<u8>, String> {
@@ -482,23 +446,19 @@ impl Client {
         Ok(response.body)
     }
 
-    pub fn now_playing(&self, track: &Track) -> Result<(), String> {
-        let now = epoch_seconds();
+    pub fn now_playing_id(&self, id: &str, epoch: u64) -> Result<(), String> {
         let _ = self.get_xml(
             "nowPlaying.view",
-            &[
-                ("id".into(), track.id.clone()),
-                ("time".into(), now.to_string()),
-            ],
+            &[("id".into(), id.into()), ("time".into(), epoch.to_string())],
         )?;
         Ok(())
     }
 
-    pub fn scrobble(&self, track: &Track, started_epoch: u64) -> Result<(), String> {
+    pub fn scrobble_id(&self, id: &str, started_epoch: u64) -> Result<(), String> {
         let _ = self.get_xml(
             "scrobble.view",
             &[
-                ("id".into(), track.id.clone()),
+                ("id".into(), id.into()),
                 ("time".into(), started_epoch.to_string()),
                 ("submission".into(), "true".into()),
             ],

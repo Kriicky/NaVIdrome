@@ -4,6 +4,8 @@
 //! Separate workers poll the Subsonic API, play audio and fetch covers. Only
 //! the overlay uploads artwork or draws the wheel.
 mod artwork;
+mod bridge;
+mod bridge_protocol;
 mod controls;
 mod decode;
 mod http;
@@ -23,7 +25,6 @@ use pengvin_mod::input::Pad;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
 use controls::{Controls, Settings};
-use navidrome::Client;
 use player::Event;
 use receiver::Receiver;
 
@@ -70,52 +71,34 @@ impl NativeMod for Radio {
         })?;
         let config = navidrome::parse_config(&text)
             .map_err(|e| format!("{}: {e}", config_path.display()))?;
-        // Negotiate auth once: salted MD5 first, plain `p` as a fallback
-        // (some servers reject salted tokens while accepting plain ones).
-        let mut client = Client::new(config.clone());
-        match client.ping() {
+        // The helper program runs on the host (outside the title's
+        // loopback-only network namespace) and negotiates salted/plain
+        // auth itself. Fall back to direct HTTP if it cannot start.
+        let mut bridge = bridge::Bridge::start(
+            host,
+            config.clone(),
+            &package.join("navidrome-bridge"),
+            &config_path,
+        );
+        match bridge.ping() {
             Ok(version) => host.log(
                 LogLevel::Info,
                 &format!(
-                    "NaVIdrome {} connected to {} (server {}, salted MD5 auth)",
+                    "NaVIdrome {} connected to {} (server {version})",
                     env!("CARGO_PKG_VERSION"),
-                    config.server,
-                    version
+                    config.server
                 ),
             ),
-            Err(salted_error) => {
-                let plain = Client::new(config.clone()).with_plain_auth();
-                match plain.ping() {
-                    Ok(version) => {
-                        host.log(
-                            LogLevel::Warn,
-                            &format!(
-                                "Salted MD5 auth rejected ({salted_error}); using plain \
-                                 password auth instead"
-                            ),
-                        );
-                        host.log(
-                            LogLevel::Info,
-                            &format!(
-                                "NaVIdrome {} connected to {} (server {}, plain auth)",
-                                env!("CARGO_PKG_VERSION"),
-                                config.server,
-                                version
-                            ),
-                        );
-                        client = plain;
-                    }
-                    Err(plain_error) => host.log(
-                        LogLevel::Warn,
-                        &format!(
-                            "NaVIdrome could not reach {} at startup (salted: {salted_error}; \
-                             plain: {plain_error}); retrying in the background",
-                            config.server
-                        ),
-                    ),
-                }
-            }
+            Err(error) => host.log(
+                LogLevel::Warn,
+                &format!(
+                    "NaVIdrome could not reach {} at startup ({error}); \
+                     retrying in the background",
+                    config.server
+                ),
+            ),
         }
+        let bridge = bridge.shared();
         let data_dir = host.data_dir();
         let cache_dir = if data_dir.is_empty() {
             package.join("cache")
@@ -147,13 +130,16 @@ impl NativeMod for Radio {
         let tx = radio.events.clone();
         let (covers, requests) = mpsc::channel();
 
-        radio.spawn("navidrome-poll", move || library::watch(config, tx, stop))?;
-        let player_client = client.clone();
+        let poll_bridge = bridge.clone();
+        radio.spawn("navidrome-poll", move || {
+            library::watch(config, poll_bridge, tx, stop)
+        })?;
+        let player_bridge = bridge.clone();
         radio.spawn("navidrome", move || {
-            player::run(host, rx, covers, player_client, cache_dir)
+            player::run(host, rx, covers, player_bridge, cache_dir)
         })?;
         radio.spawn("navidrome-cover", move || {
-            artwork::run(host, requests, client)
+            artwork::run(host, requests, bridge)
         })?;
         Ok(radio)
     }

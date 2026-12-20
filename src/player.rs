@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use pengvin_mod::{Host, LogLevel};
 use symphonia::core::errors::Error;
 
+use crate::bridge::{self, Shared};
 use crate::decode::Song;
 use crate::mix::RATE;
-use crate::navidrome::{self, Client, Track};
+use crate::navidrome::{self, Track};
 use crate::{receiver::State, station::wheel};
 use playlist::Playlist;
 
@@ -165,7 +166,7 @@ impl Playback {
 
 struct Player {
     host: Host,
-    client: Client,
+    bridge: Shared,
     cache_dir: PathBuf,
     covers: Sender<Option<Track>>,
     playlist: Playlist,
@@ -241,35 +242,15 @@ impl Player {
     }
 
     fn maybe_scrobble(&mut self) {
-        if !self.client.config().scrobble {
-            return;
-        }
         let Some(track) = &self.playback else { return };
         if track.scrobbled || !track.scrobble_due() {
             return;
         }
         let (id, started) = (track.track_id.clone(), track.started_epoch);
-        let Some(track) = &mut self.playback else {
-            return;
-        };
-        if let Err(error) = self.client.scrobble(
-            &Track {
-                id: id.clone(),
-                title: String::new(),
-                artist: String::new(),
-                album: String::new(),
-                album_id: None,
-                cover_art: None,
-                duration: None,
-                suffix: String::new(),
-            },
-            started,
-        ) {
-            self.host.log(
-                LogLevel::Warn,
-                &format!("Scrobble for {id} failed: {error}"),
-            );
-        } else {
+        if let Ok(mut bridge) = self.bridge.lock() {
+            bridge.scrobble(&id, started);
+        }
+        if let Some(track) = &mut self.playback {
             track.scrobbled = true;
             self.host.log(LogLevel::Info, &format!("Scrobbled {id}"));
         }
@@ -312,9 +293,15 @@ impl Player {
         let Some(track) = self.playlist.advance() else {
             return;
         };
-        let path = match self.client.download_track(&track, &self.cache_dir) {
+        // Resolve the owned result before borrowing `self` again for reject().
+        let cached: Result<PathBuf, String> = self
+            .bridge
+            .lock()
+            .map_err(|_| "bridge lock poisoned".to_owned())
+            .and_then(|mut bridge| bridge::ensure_cached(&mut bridge, &track, &self.cache_dir));
+        let path = match cached {
             Ok(path) => path,
-            Err(error) => return self.reject(&format!("download failed: {error}")),
+            Err(error) => return self.reject(&error),
         };
         let song = match decode(|| Song::open(&path)) {
             Ok(song) => song,
@@ -353,11 +340,8 @@ impl Player {
                 path.display()
             ),
         );
-        if self.client.config().scrobble
-            && let Err(error) = self.client.now_playing(&track)
-        {
-            self.host
-                .log(LogLevel::Warn, &format!("nowPlaying failed: {error}"));
+        if let Ok(mut bridge) = self.bridge.lock() {
+            bridge.now_playing(&track);
         }
         // Keep searching backwards through bad files, then resume normal play.
         self.playlist.backwards = false;
@@ -408,22 +392,12 @@ impl Player {
             Ok(true) => {
                 // Natural completion always scrobbles when a duration is known;
                 // a track with no duration is left unscrobbled.
-                if self.client.config().scrobble && !track.scrobbled && track.duration.is_some() {
+                if !track.scrobbled && track.duration.is_some() {
                     let (id, started) = (track.track_id.clone(), track.started_epoch);
                     track.scrobbled = true;
-                    let _ = self.client.scrobble(
-                        &Track {
-                            id,
-                            title: String::new(),
-                            artist: String::new(),
-                            album: String::new(),
-                            album_id: None,
-                            cover_art: None,
-                            duration: None,
-                            suffix: String::new(),
-                        },
-                        started,
-                    );
+                    if let Ok(mut bridge) = self.bridge.lock() {
+                        bridge.scrobble(&id, started);
+                    }
                 }
                 self.playback = None;
             }
@@ -437,12 +411,12 @@ pub fn run(
     host: Host,
     events: Receiver<Event>,
     covers: Sender<Option<Track>>,
-    client: Client,
+    bridge: Shared,
     cache_dir: PathBuf,
 ) {
     let mut player = Player {
         host,
-        client,
+        bridge,
         cache_dir,
         covers,
         playlist: Playlist::default(),
