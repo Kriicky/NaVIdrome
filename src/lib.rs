@@ -1,0 +1,209 @@
+//! Navidrome music for the PengVIn radio.
+//!
+//! The script tick checks the station and receiver, then sends playback events.
+//! Separate workers poll the Subsonic API, play audio and fetch covers. Only
+//! the overlay uploads artwork or draws the wheel.
+mod artwork;
+mod controls;
+mod decode;
+mod http;
+mod library;
+mod md5;
+mod mix;
+mod navidrome;
+mod player;
+mod receiver;
+mod station;
+
+use std::path::Path;
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::thread::{self, JoinHandle};
+
+use pengvin_mod::input::Pad;
+use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
+
+use controls::{Controls, Settings};
+use navidrome::Client;
+use player::Event;
+use receiver::Receiver;
+
+struct Radio {
+    host: Host,
+    station: station::Station,
+    receiver: Receiver,
+    settings: OnceLock<Settings>,
+    controls: Mutex<Controls>,
+    events: mpsc::Sender<Event>,
+    stop_scan: mpsc::Sender<()>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Radio {
+    // Record each worker immediately so Drop joins it even if a later spawn fails.
+    fn spawn(&mut self, name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        let worker = thread::Builder::new()
+            .name(name.into())
+            .spawn(run)
+            .map_err(|e| format!("Cannot start {name}: {e}"))?;
+        self.workers.push(worker);
+        Ok(())
+    }
+}
+
+impl NativeMod for Radio {
+    const HAS_GAMEPAD_LISTENER: bool = true;
+    const HAS_OVERLAY: bool = true;
+
+    fn init(host: Host) -> Result<Self, String> {
+        if host.title_timestamp() != 1794606036 || host.title_image_size() != 0x0b06d000 {
+            return Err("NaVIdrome requires title build 1.0.2.1".into());
+        }
+        let receiver = Receiver::resolve(host.natives())?;
+        let package = Path::new(host.mod_dir()).to_owned();
+        let config_path = package.join("navidrome.toml");
+        let text = std::fs::read_to_string(&config_path).map_err(|_| {
+            format!(
+                "Missing {} — copy navidrome.example.toml to navidrome.toml and fill in your \
+                 Navidrome server, username and password",
+                config_path.display()
+            )
+        })?;
+        let config = navidrome::parse_config(&text)
+            .map_err(|e| format!("{}: {e}", config_path.display()))?;
+        let client = Client::new(config.clone());
+        match client.ping() {
+            Ok(version) => host.log(
+                LogLevel::Info,
+                &format!(
+                    "NaVIdrome {} connected to {} (server {})",
+                    env!("CARGO_PKG_VERSION"),
+                    config.server,
+                    version
+                ),
+            ),
+            Err(error) => host.log(
+                LogLevel::Warn,
+                &format!(
+                    "NaVIdrome could not reach {} at startup ({error}); retrying in the background",
+                    config.server
+                ),
+            ),
+        }
+        let data_dir = host.data_dir();
+        let cache_dir = if data_dir.is_empty() {
+            package.join("cache")
+        } else {
+            Path::new(data_dir).join("navidrome-cache")
+        };
+        std::fs::create_dir_all(&cache_dir)
+            .map_err(|e| format!("Cannot create cache {}: {e}", cache_dir.display()))?;
+        host.log(
+            LogLevel::Info,
+            &format!(
+                "NaVIdrome {} caching downloads in {}",
+                env!("CARGO_PKG_VERSION"),
+                cache_dir.display()
+            ),
+        );
+        let (events, rx) = mpsc::channel();
+        let (stop_scan, stop) = mpsc::channel();
+        let mut radio = Self {
+            host,
+            station: station::Station::new(host)?,
+            receiver,
+            settings: OnceLock::new(),
+            controls: Mutex::default(),
+            events,
+            stop_scan,
+            workers: vec![],
+        };
+        let tx = radio.events.clone();
+        let (covers, requests) = mpsc::channel();
+
+        radio.spawn("navidrome-poll", move || library::watch(config, tx, stop))?;
+        let player_client = client.clone();
+        radio.spawn("navidrome", move || {
+            player::run(host, rx, covers, player_client, cache_dir)
+        })?;
+        radio.spawn("navidrome-cover", move || {
+            artwork::run(host, requests, client)
+        })?;
+        Ok(radio)
+    }
+
+    fn register(&self, host: Host) -> Result<(), String> {
+        self.settings
+            .set(Settings::register(host, self)?)
+            .map_err(|_| "Already registered")?;
+        self.station.stage()
+    }
+
+    fn on_gamepad(&self, slot: u32, connected: bool, pad: &mut Pad) -> u32 {
+        let Ok(mut controls) = self.controls.lock() else {
+            return 0;
+        };
+        if !connected {
+            controls.sample(slot, &mut Pad::default());
+            return 0;
+        }
+        let (consumed, event) = controls.sample(slot, pad);
+        if let Some(event) = event {
+            let _ = self.events.send(event);
+        }
+        consumed
+    }
+
+    fn overlay(&self, surface: &pengvin_mod::overlay::Overlay) {
+        // The host draws notifications after overlays, even when gameplay ticks stop.
+        if let Some(settings) = self.settings.get() {
+            settings.notify_changes(self.host);
+        }
+        station::wheel::draw(surface);
+    }
+
+    fn tick(&self, _: u32, _: f64, ready: bool) {
+        let Some(settings) = self.settings.get() else {
+            return;
+        };
+        let config = self.host.config();
+        let active = ready && self.station.active();
+        let state = if !config.get_bool(settings.enabled) {
+            receiver::State::Disabled
+        } else if !active {
+            receiver::State::WaitingForPlayer
+        } else {
+            self.receiver.sample()
+        };
+        station::wheel::report(self.host);
+        station::wheel::set_open(active && state.can_show_wheel() && self.station.wheel_open());
+        let time = std::time::Instant::now();
+        let shortcuts = state.selected() && config.get_bool(settings.shortcuts);
+        let speed = self
+            .controls
+            .lock()
+            .map_or(1.0, |mut controls| controls.tick(shortcuts, time));
+        let _ = self.events.send(Event::Tick {
+            time,
+            state,
+            speed,
+            volume: config.get_int(settings.volume),
+            notifications: config.get_bool(settings.notifications),
+        });
+    }
+}
+
+// The SDK drops the instance both on failed registration and during shutdown.
+// Join before returning so no thread retains a stale Host.
+impl Drop for Radio {
+    fn drop(&mut self) {
+        let _ = self.stop_scan.send(());
+        let _ = self.events.send(Event::Stop);
+        for worker in self.workers.drain(..) {
+            if worker.join().is_err() {
+                self.host.log(LogLevel::Error, "Radio worker failed");
+            }
+        }
+    }
+}
+
+declare_mod!(Radio);

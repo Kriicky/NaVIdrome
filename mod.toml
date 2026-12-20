@@ -1,0 +1,6 @@
+name = "NaVIdrome"
+version = "0.1.0"
+description = "Play Navidrome playlists on vehicle radios, headphones, phone radio and interactive stereos."
+library = "libnavidrome.so"
+enabled = false
+abi = "1.4"
