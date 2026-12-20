@@ -1,6 +1,7 @@
 """Build the installer with only the named package files and dependency notices."""
 
 import json
+import os
 import subprocess
 import zipfile
 from pathlib import Path
@@ -33,7 +34,13 @@ def add_notices(bundle, packages):
 
 
 def build(archive):
-    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True)
+    # Remap build-machine paths so release binaries don't embed the
+    # absolute cargo registry locations in panic messages.
+    env = {**os.environ, "RUSTFLAGS": (
+        f"--remap-path-prefix={Path.home()}=/build "
+        f"--remap-path-prefix={Path.home()}/.cargo=/cargo"
+    )}
+    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True, env=env)
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT
     )
