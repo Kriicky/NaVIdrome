@@ -171,7 +171,7 @@ fn sample(s: &Services, registry: &Registry) -> Option<Sample> {
     let scroll = Rect::read(s, list)?;
     let root_rect = Rect::read(s, root)?;
     let now = Instant::now();
-    let mut unbound = None;
+    let mut unbound: Vec<Tile> = Vec::new();
     let mut occupied = 0u8; // Bits 0 through 4 correspond to slots -2 through +2.
     let mut reference = None;
     let mut bound_count = 0;
@@ -214,15 +214,25 @@ fn sample(s: &Services, registry: &Registry) -> Option<Sample> {
                 occupied |= 1 << (slot as i32 + 2);
                 reference = Some(tile);
             }
-        } else if unbound.replace(tile).is_some() {
-            return Some(Sample::Rebinding);
+        } else {
+            unbound.push(tile);
         }
     }
     if occupied == 0b11111 {
         return Some(Sample::Hidden);
     }
-    if let Some(tile) = unbound {
-        return Some(Sample::Found(tile));
+    if !unbound.is_empty() {
+        // Custom tiles are ordered left-to-right by layout position,
+        // matching their append order in the station registry.
+        unbound.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+        let ordinal = super::STATION_ORDINAL.load(Ordering::Acquire);
+        return Some(
+            unbound
+                .get(ordinal)
+                .copied()
+                .map(Sample::Found)
+                .unwrap_or(Sample::Rebinding),
+        );
     }
     // At the seam the title may omit the custom sprite entirely. Reconstruct
     // only a missing *outer* cell, with four aligned, visible neighbors.

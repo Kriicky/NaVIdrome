@@ -67,11 +67,12 @@ fn radio_smoke() {
             "ENTITY::DOES_ENTITY_EXIST" => 15,
             "ENTITY::IS_ENTITY_AN_OBJECT" => 16,
             "ENTITY::GET_ENTITY_COORDS" => 17,
+            "ENTITY::GET_ENTITY_HEADING" => 18,
             _ => 0,
         }
     }
     extern "C" fn exists(id: u64) -> bool {
-        (1..=17).contains(&id)
+        (1..=18).contains(&id)
     }
     extern "C" fn script() -> bool {
         true
@@ -232,6 +233,10 @@ fn radio_smoke() {
                 return NOTIFICATIONS_ID;
             }
             Some("dpad_shortcuts") => SHORTCUTS.store(default as usize, SeqCst),
+            // Keep the legacy assertions: continuous and spatial off here.
+            Some("continuous_playback") => return 4,
+            Some("spatial_audio") => return 5,
+            Some("normalize") => return 6,
             _ => (),
         }
         1
@@ -251,7 +256,12 @@ fn radio_smoke() {
         2
     }
     extern "C" fn enabled(_: usize, id: u32) -> bool {
-        id != NOTIFICATIONS_ID || NOTIFICATIONS.load(SeqCst)
+        match id {
+            NOTIFICATIONS_ID => NOTIFICATIONS.load(SeqCst),
+            // Continuous and spatial are off in the smoke host.
+            4 | 5 => false,
+            _ => true,
+        }
     }
     extern "C" fn volume(_: usize, _: u32) -> i64 {
         60
@@ -624,15 +634,25 @@ fn radio_smoke() {
     assert_eq!(OPENED.load(SeqCst), CLOSED.load(SeqCst));
     assert_eq!(FLUSHED.load(SeqCst), CLOSED.load(SeqCst) + 3);
 
-    // A changed hidden slot also invalidates the snapshot, even if ours is intact.
+    // Restore removes our slot and shifts the hidden tail, even when a
+    // hidden slot changed after install (another mod's later append).
     *SCENARIO.lock().unwrap() = Off;
     assert!(unsafe { entry(&host, &mut cb) });
     unsafe { cb.tick.unwrap()(cb.user, 0, 0.02, true) };
     let hidden = MANAGER + 0x40 + 120 * 8;
     ptr(hidden, NEW + 0x200);
     let modified = snapshot();
+    let slot_23 = &modified[0x40 + 23 * 8..0x40 + 24 * 8];
     unsafe { cb.shutdown.unwrap()(cb.user) };
-    assert_eq!(snapshot(), modified);
+    let restored = snapshot();
+    assert_eq!(&restored[0x840..0x844], &141u32.to_le_bytes());
+    assert_eq!(&restored[0x964..], &22u32.to_le_bytes());
+    assert_eq!(&restored[0x40..0x40 + 22 * 8], &modified[0x40..0x40 + 22 * 8]);
+    assert_eq!(&restored[0x40 + 22 * 8..0x40 + 23 * 8], slot_23);
+    assert_eq!(
+        &restored[0x40 + 119 * 8..0x40 + 120 * 8],
+        &modified[0x40 + 120 * 8..0x40 + 121 * 8]
+    );
     put(MANAGER, &original);
 
     // Never restore our snapshot over another mod's later change.

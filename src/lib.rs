@@ -239,12 +239,18 @@ impl NativeMod for Radio {
             .controls
             .lock()
             .map_or(1.0, |mut controls| controls.tick(shortcuts, time));
+        let spatial = config.get_bool(settings.spatial);
         let _ = self.events.send(Event::Tick {
             time,
             state,
             speed,
             volume: config.get_int(settings.volume),
             notifications: config.get_bool(settings.notifications),
+            continuous: config.get_bool(settings.continuous),
+            spatial,
+            normalize: config.get_bool(settings.normalize),
+            // Only pay for the position queries when spatial audio runs.
+            source: spatial.then(|| self.receiver.listener_source()).flatten(),
         });
     }
 }

@@ -12,7 +12,8 @@ const SPEAKER_INTERVAL: Duration = Duration::from_millis(50);
 #[derive(Default)]
 struct SpeakerScan {
     checked: Option<Instant>,
-    level: Option<u8>,
+    /// Loudest custom speaker as `(position, level percent)`.
+    best: Option<([f32; 3], u8)>,
 }
 
 pub struct Receiver {
@@ -31,6 +32,7 @@ pub struct Receiver {
     exists: u64,
     object: u64,
     coords: u64,
+    heading: u64,
     speakers: Mutex<SpeakerScan>,
     paused: u64,
     frame_time: u64,
@@ -81,10 +83,12 @@ impl State {
                 has_radio: true,
                 retuning: false,
                 station: STATION_KEY,
+                // Appended after whatever stations are already unlocked, so
+                // the slot is `STATION_KEY`'s own index, not a fixed 22.
                 index,
                 car_on: true,
                 ..
-            } => index == STOCK_UNLOCKED as u32,
+            } => index >= STOCK_UNLOCKED as u32,
             // Each power flag belongs to its own station query. The player's
             // remembered vehicle index is irrelevant to a personal receiver.
             Self::Personal {
@@ -127,6 +131,7 @@ impl Receiver {
             object: find("ENTITY::IS_ENTITY_AN_OBJECT")?,
             speakers: Mutex::default(),
             coords: find("ENTITY::GET_ENTITY_COORDS")?,
+            heading: find("ENTITY::GET_ENTITY_HEADING")?,
             paused: find("MISC::_GET_PAUSE_STATE_FLAGS")?,
             frame_time: find("MISC::GET_FRAME_TIME")?,
         })
@@ -158,7 +163,7 @@ impl Receiver {
         Some([xy as u32, (xy >> 32) as u32, z as u32].map(f32::from_bits))
     }
 
-    fn speaker_level(&self, ped: Entity) -> Option<u8> {
+    fn speaker_scan(&self, ped: Entity) -> Option<([f32; 3], u8)> {
         // Keep entity calls bounded even at high frame rates. Never cache the
         // player's own receiver, pause state, or vehicle power.
         let mut scan = self.speakers.lock().ok()?;
@@ -166,20 +171,57 @@ impl Receiver {
             .checked
             .is_some_and(|at| at.elapsed() < SPEAKER_INTERVAL)
         {
-            return scan.level;
+            return scan.best;
         }
         scan.checked = Some(Instant::now());
         let listener = std::cell::LazyCell::new(|| self.position(ped));
-        scan.level = speakers::handles()
+        scan.best = speakers::handles()
             .into_iter()
             .filter(|&entity| self.is_custom_speaker(entity))
             .filter_map(|entity| {
                 let [x, y, z] = (*listener)?;
-                let [sx, sy, sz] = self.position(entity)?;
-                speaker_gain((sx - x).hypot(sy - y).hypot(sz - z))
+                let pos = self.position(entity)?;
+                let level = speaker_gain((pos[0] - x).hypot(pos[1] - y).hypot(pos[2] - z))?;
+                Some((pos, level))
             })
-            .max();
-        scan.level
+            .max_by_key(|(_, level)| *level);
+        scan.best
+    }
+
+    fn speaker_level(&self, ped: Entity) -> Option<u8> {
+        self.speaker_scan(ped).map(|(_, level)| level)
+    }
+
+    /// `(listener position, source position, listener yaw)` for spatial
+    /// playback: the player hears the vehicle radio from the car (or the
+    /// loudest world speaker), otherwise from their own position.
+    pub fn listener_source(&self) -> Option<([f32; 3], [f32; 3], f32)> {
+        if !self.api.on_script_thread() {
+            return None;
+        }
+        let ped = unsafe { self.api.call::<2>(self.player, &[]) }?;
+        if ped == [0; 2] {
+            return None;
+        }
+        let listener = self.position(ped)?;
+        let heading = unsafe { self.api.call::<1>(self.heading, &ped) }?[0];
+        // GTA heading is degrees clockwise from north (-Y, +X east); the
+        // spatial mixer takes yaw with forward +Y at 0, hence +180°.
+        let yaw = f32::from_bits(heading as u32).to_radians() + std::f32::consts::PI;
+        let seated = unsafe { self.api.call::<1>(self.seated, &ped) }?[0] & 255 != 0;
+        let source = if seated {
+            let vehicle = unsafe { self.api.call::<2>(self.vehicle, &[ped[0], ped[1], 0]) }?;
+            if vehicle != [0; 2] {
+                self.position(vehicle).unwrap_or(listener)
+            } else {
+                listener
+            }
+        } else {
+            self.speaker_scan(ped)
+                .map(|(pos, _)| pos)
+                .unwrap_or(listener)
+        };
+        Some((listener, source, yaw))
     }
 
     fn is_custom_speaker(&self, entity: Entity) -> bool {
@@ -241,7 +283,9 @@ impl Receiver {
         let car_on = self.powered(vehicle).ok_or("car power")?;
         let index = self.scalar(self.index, "index")?;
         // Off can retain the custom station's index. Always check vehicle power too.
-        let station = if index <= STOCK_UNLOCKED as u32 {
+        // Appended stations sit beyond the stock unlocked count, so query any
+        // plausible slot rather than assuming a fixed index.
+        let station = if index < 256 {
             // SAFETY: The station query takes one valid index and returns a key.
             unsafe { self.api.call::<1>(self.station, &[u64::from(index)]) }
                 .ok_or("station name")?[0] as u32
@@ -306,6 +350,25 @@ mod tests {
         assert!(!selected(123, 22, true));
         assert!(!selected(key, 10, true));
         assert!(!selected(0x077e9145, 255, false));
+    }
+
+    #[test]
+    fn appended_slot_beyond_22_still_selects() {
+        let selected = |station, index, car_on| {
+            State::Car {
+                station,
+                index,
+                car_on,
+                retuning: false,
+                has_radio: true,
+                local_on: false,
+            }
+            .selected()
+        };
+        // Another mod appended first; ours sits at slot 23.
+        assert!(selected(STATION_KEY, 23, true));
+        assert!(!selected(STATION_KEY, 21, true));
+        assert!(!selected(STATION_KEY, 23, false));
     }
 
     #[test]

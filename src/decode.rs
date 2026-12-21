@@ -62,8 +62,65 @@ fn track_duration(params: &CodecParameters) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.).then_some(seconds)
 }
 
+/// Gain that brings a track's RMS to the target, capped so quiet tracks do
+/// not clip and loud ones are not crushed. `rms` is in the source domain;
+/// the target approximates -14 LUFS for stereo material.
+pub fn normalize_gain(rms: f64, peak: f32) -> f32 {
+    if !(rms.is_finite() && rms > 0.0) || peak <= 0.0 {
+        return 1.0;
+    }
+    let mut gain = (0.18 / rms) as f32;
+    gain = gain.clamp(0.5, 4.0);
+    if peak * gain > 0.98 {
+        gain = 0.98 / peak;
+    }
+    gain
+}
+
+/// Decode a cached file once, discarding audio, to measure its RMS and peak.
+/// Returns `None` on any probe/decode failure; callers fall back to unity.
+fn decode_level(path: &Path) -> Option<(f64, f32)> {
+    let mut reader = probe(path).ok()?.format;
+    let track = reader.default_track()?;
+    let id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &Default::default())
+        .ok()?;
+    let mut sum_sq = 0.0f64;
+    let mut count = 0usize;
+    let mut peak = 0.0f32;
+    let mut buffer: Option<SampleBuffer<f32>> = None;
+    loop {
+        let packet = match reader.next_packet() {
+            Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
+            other => other.ok()?,
+        };
+        if packet.track_id() != id {
+            continue;
+        }
+        let audio = decoder.decode(&packet).ok()?;
+        if audio.frames() == 0 {
+            continue;
+        }
+        if buffer
+            .as_ref()
+            .is_none_or(|b| b.capacity() < audio.frames() * audio.spec().channels.count())
+        {
+            buffer = Some(SampleBuffer::new(audio.capacity() as u64, *audio.spec()));
+        }
+        let buffer = buffer.as_mut().unwrap();
+        buffer.copy_interleaved_ref(audio);
+        for sample in buffer.samples() {
+            sum_sq += f64::from(*sample) * f64::from(*sample);
+            count += 1;
+            peak = peak.max(sample.abs());
+        }
+    }
+    (count > 0).then_some(((sum_sq / count as f64).sqrt(), peak))
+}
+
 impl Song {
-    pub fn open(path: &Path) -> Result<Self, Error> {
+    pub fn open(path: &Path, normalize: bool) -> Result<Self, Error> {
         let reader = probe(path)?.format;
         let track = reader
             .default_track()
@@ -88,6 +145,16 @@ impl Song {
         };
         if !song.refill()? {
             return Err(Error::DecodeError("empty track"));
+        }
+        // Measure before any more frames are appended, so the whole track
+        // (including the first refill) plays at the normalized level.
+        // `refill` above only buffered the first chunk; rewind it by
+        // re-decoding from the start with the gain applied.
+        if normalize && let Some((rms, peak)) = decode_level(path) {
+            song.transport.set_gain(normalize_gain(rms, peak));
+            // The initial refill already buffered the opening chunk at unity
+            // gain; rewind so the whole track re-decodes at the measured level.
+            song.seek_back(0)?;
         }
         Ok(song)
     }
@@ -232,6 +299,19 @@ impl Song {
 }
 
 #[test]
+fn normalize_gain_levels_quiet_and_loud_tracks() {
+    // Quiet sine (RMS ~0.07) is boosted; a loud track (RMS ~0.4) is cut.
+    assert!((normalize_gain(0.07, 0.1) - 2.57).abs() < 0.01);
+    assert_eq!(normalize_gain(0.4, 0.9), 0.5); // floor clamp
+    // Peak cap keeps a hot-but-quiet track from clipping.
+    assert!((normalize_gain(0.05, 0.95) - 0.98 / 0.95).abs() < 1e-6);
+    // Extreme inputs clamp; silence and garbage fall back to unity.
+    assert_eq!(normalize_gain(0.001, 0.01), 4.0);
+    assert_eq!(normalize_gain(0.0, 0.0), 1.0);
+    assert_eq!(normalize_gain(f64::NAN, 0.5), 1.0);
+}
+
+#[test]
 fn duration_prefers_time_base_then_sample_rate() {
     use symphonia::core::units::TimeBase;
 
@@ -250,7 +330,7 @@ fn duration_prefers_time_base_then_sample_rate() {
 #[ignore = "set RADIO_TEST_FILE to a local track for a full read-only decode"]
 fn local_file() {
     let path = std::env::var_os("RADIO_TEST_FILE").expect("set RADIO_TEST_FILE");
-    let mut song = Song::open(Path::new(&path)).unwrap();
+    let mut song = Song::open(Path::new(&path), false).unwrap();
     let mut samples = 0;
     let mut peak = 0.0f32;
     while song.refill().unwrap() {
@@ -272,7 +352,7 @@ fn local_file() {
 #[ignore = "set RADIO_TEST_FILE to an audio file longer than 10 seconds"]
 fn long_track_rewind() {
     let path = std::env::var_os("RADIO_TEST_FILE").expect("set RADIO_TEST_FILE");
-    let mut song = Song::open(Path::new(&path)).unwrap();
+    let mut song = Song::open(Path::new(&path), false).unwrap();
     song.change_speed(10.0, 0);
     for _ in 0..90 {
         assert!(song.refill().unwrap());

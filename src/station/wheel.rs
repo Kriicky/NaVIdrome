@@ -6,7 +6,7 @@ mod render;
 use std::cell::RefCell;
 use std::sync::{
     Mutex, Once,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,15 @@ impl Tracking {
 static EDGE_REBUILT: AtomicBool = AtomicBool::new(false);
 static COVER_DRAWN: AtomicBool = AtomicBool::new(false);
 static LOGO_DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// Append order among custom stations (slot minus the stock unlocked
+/// count), so the wheel picks our tile when another mod has appended one
+/// ahead of us. Set by the registry on install.
+pub(super) static STATION_ORDINAL: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_station_ordinal(ordinal: usize) {
+    STATION_ORDINAL.store(ordinal, Ordering::Release);
+}
 
 // Report each observation once from the script thread, outside the draw callbacks.
 pub fn report(host: Host) {

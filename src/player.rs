@@ -71,6 +71,12 @@ pub enum Event {
         speed: f64,
         volume: i64,
         notifications: bool,
+        continuous: bool,
+        spatial: bool,
+        normalize: bool,
+        /// `(listener position, source position, listener yaw)` when spatial
+        /// audio is enabled; `None` otherwise.
+        source: Option<([f32; 3], [f32; 3], f32)>,
     },
     Next,
     Previous,
@@ -79,9 +85,18 @@ pub enum Event {
 
 // A decoder and its stream have the same lifetime. Dropping this pair also
 // clears the progress bar on skips, errors and shutdown.
+/// Spatial chunks are submitted in half-second blocks; the mixer starts a
+/// voice as soon as it is handed one, so chunks are gated on the previous
+/// voice finishing instead of being scheduled ahead.
+const SPATIAL_CHUNK: usize = RATE as usize / 2;
+
 struct Playback {
     host: Host,
-    handle: u32,
+    /// `None` in spatial mode, where `voices` carries the output instead.
+    handle: Option<u32>,
+    spatial: bool,
+    voices: Vec<u32>,
+    pending: Vec<f32>,
     song: Song,
     title: Arc<str>,
     first_write: bool,
@@ -95,8 +110,13 @@ impl Drop for Playback {
     fn drop(&mut self) {
         wheel::set_progress(None);
         let audio = self.host.audio();
-        audio.stream_flush(self.handle);
-        audio.stream_close(self.handle);
+        if let Some(handle) = self.handle {
+            audio.stream_flush(handle);
+            audio.stream_close(handle);
+        }
+        for voice in self.voices.drain(..) {
+            audio.spatial_stop_voice(voice);
+        }
     }
 }
 
@@ -113,14 +133,17 @@ impl Playback {
         const TARGET_FRAMES: usize = RATE as usize / 12;
         const MAX_WRITES: usize = 32;
 
+        let Some(handle) = self.handle else {
+            return Err("stream playback without a handle".into());
+        };
         let audio = self.host.audio();
         if self.song.speed() != speed {
-            let queued = audio.stream_queued(self.handle);
-            audio.stream_flush(self.handle);
+            let queued = audio.stream_queued(handle);
+            audio.stream_flush(handle);
             self.song.change_speed(speed, queued);
         }
         for i in 0..MAX_WRITES {
-            let queued = audio.stream_queued(self.handle);
+            let queued = audio.stream_queued(handle);
             if i == 0 {
                 let mut progress = self.song.progress(queued);
                 if progress.duration.is_none() {
@@ -136,7 +159,7 @@ impl Playback {
                 return Ok(speed > 0.0 && queued == 0);
             }
             // The queue counts frames, but writes accept individual interleaved samples.
-            let written = audio.stream_write(self.handle, self.song.samples());
+            let written = audio.stream_write(handle, self.song.samples());
             if self.first_write {
                 self.host.log(
                     LogLevel::Info,
@@ -150,6 +173,81 @@ impl Playback {
             self.song.advance(written);
         }
         Ok(false)
+    }
+
+    fn idle(&self) -> bool {
+        self.voices
+            .iter()
+            .all(|&voice| !self.host.audio().spatial_is_playing(voice))
+    }
+
+    fn submit_spatial(&mut self, source: [f32; 3], gain: f32) -> Result<(), String> {
+        let voice = self.host.audio().spatial_play_at(
+            &self.pending,
+            RATE,
+            2,
+            source[0],
+            source[1],
+            source[2],
+            // Match the world-speaker fade range so cars and stereos
+            // disappear at the same distance.
+            2.0,
+            40.0,
+            gain,
+        );
+        match voice {
+            Some(voice) => {
+                self.voices = vec![voice];
+                self.pending.clear();
+                Ok(())
+            }
+            None => Err("spatial mixer rejected the chunk".into()),
+        }
+    }
+
+    /// Spatial counterpart of [`Self::pump`]: decode into a half-second
+    /// buffer, then hand it to the mixer once the previous voice has
+    /// finished. Returns true only when the decoder and every voice drained.
+    fn pump_spatial(
+        &mut self,
+        speed: f64,
+        source: Option<[f32; 3]>,
+        gain: f32,
+    ) -> Result<bool, String> {
+        if self.song.speed() != speed {
+            for voice in self.voices.drain(..) {
+                self.host.audio().spatial_stop_voice(voice);
+            }
+            // Keep decoded-but-unsubmitted frames: the cursor already passed
+            // them, so dropping them would skip audio.
+            self.song.change_speed(speed, 0);
+        }
+        let mut progress = self.song.progress(0);
+        if progress.duration.is_none() {
+            progress.duration = self.duration;
+        }
+        wheel::set_progress(Some((progress, Arc::clone(&self.title))));
+        let mut ended = false;
+        while self.pending.len() / 2 < SPATIAL_CHUNK {
+            if !decode(|| self.song.refill())? {
+                ended = true;
+                break;
+            }
+            let samples = self.song.samples();
+            if samples.is_empty() {
+                break;
+            }
+            self.pending.extend_from_slice(samples);
+            self.song.advance(samples.len());
+        }
+        if !self.pending.is_empty()
+            && (self.pending.len() / 2 >= SPATIAL_CHUNK || ended)
+            && self.idle()
+            && let Some(source) = source
+        {
+            self.submit_spatial(source, gain)?;
+        }
+        Ok(ended && self.pending.is_empty() && self.idle())
     }
 
     fn elapsed(&self) -> f64 {
@@ -178,6 +276,10 @@ struct Player {
     speed: f64,
     gain: f32,
     notifications: bool,
+    continuous: bool,
+    spatial: bool,
+    normalize: bool,
+    source: Option<([f32; 3], [f32; 3], f32)>,
     retry: Option<Instant>,
 }
 
@@ -203,8 +305,16 @@ impl Player {
                 speed,
                 volume,
                 notifications,
+                continuous,
+                spatial,
+                normalize,
+                source,
             } => {
                 self.speed = speed;
+                self.continuous = continuous;
+                self.spatial = spatial;
+                self.normalize = normalize;
+                self.source = source;
                 self.tick(time, state, volume, notifications);
             }
             Event::Next | Event::Previous if self.playing => {
@@ -230,13 +340,31 @@ impl Player {
             );
         }
         self.previous = Some(state);
-        self.last_selected = state.selected().then_some(time);
+        let selected = state.selected();
+        self.last_selected = selected.then_some(time);
         let speed_gain = if self.speed == 1.0 { 1.0 } else { 0.15 };
-        let gain = volume.clamp(0, 100) as f32 / 100.0 * state.gain() * speed_gain;
+        // Continuous playback advances silently while tuned away.
+        let presence = if self.continuous && !selected {
+            0.0
+        } else {
+            1.0
+        };
+        let gain = volume.clamp(0, 100) as f32 / 100.0 * state.gain() * speed_gain * presence;
+        if let Some((listener, _, yaw)) = self.source {
+            self.host
+                .audio()
+                .spatial_set_listener(listener[0], listener[1], listener[2], yaw);
+        }
         if self.gain != gain
             && let Some(track) = &self.playback
         {
-            self.host.audio().stream_set_volume(track.handle, gain);
+            let audio = self.host.audio();
+            if let Some(handle) = track.handle {
+                audio.stream_set_volume(handle, gain);
+            }
+            for &voice in &track.voices {
+                audio.spatial_set_volume(voice, gain);
+            }
         }
         self.gain = gain;
     }
@@ -303,17 +431,25 @@ impl Player {
             Ok(path) => path,
             Err(error) => return self.reject(&error),
         };
-        let song = match decode(|| Song::open(&path)) {
+        let song = match decode(|| Song::open(&path, self.normalize)) {
             Ok(song) => song,
             Err(error) => return self.reject(&error),
         };
-        let Some(handle) = self.host.audio().stream_open(RATE, 2, self.gain) else {
-            self.host.log(
-                LogLevel::Warn,
-                "Cannot open PengVIn audio stream, retrying in 5s",
-            );
-            self.retry = Some(Instant::now() + Duration::from_secs(5));
-            return;
+        let spatial = self.spatial && self.source.is_some();
+        let handle = if spatial {
+            None
+        } else {
+            match self.host.audio().stream_open(RATE, 2, self.gain) {
+                Some(handle) => Some(handle),
+                None => {
+                    self.host.log(
+                        LogLevel::Warn,
+                        "Cannot open PengVIn audio stream, retrying in 5s",
+                    );
+                    self.retry = Some(Instant::now() + Duration::from_secs(5));
+                    return;
+                }
+            }
         };
         let title: Arc<str> = hud_title(&track.display_title()).into();
         let spec = song.spec;
@@ -321,6 +457,9 @@ impl Player {
         self.playback = Some(Playback {
             host: self.host,
             handle,
+            spatial,
+            voices: Vec::new(),
+            pending: Vec::new(),
             song,
             title: Arc::clone(&title),
             first_write: true,
@@ -333,7 +472,12 @@ impl Player {
         self.host.log(
             LogLevel::Info,
             &format!(
-                "Stream opened, {} Hz / {} channel(s) to {RATE} Hz stereo, gain {:.2} ({})",
+                "{}, {} Hz / {} channel(s) to {RATE} Hz stereo, gain {:.2} ({})",
+                if spatial {
+                    "Spatial playback"
+                } else {
+                    "Stream opened"
+                },
                 spec.rate,
                 spec.channels.count(),
                 self.gain,
@@ -350,10 +494,12 @@ impl Player {
     }
 
     fn sync_pause(&mut self) {
-        // Some pause screens suspend ticks entirely.
-        let play = self
-            .last_selected
-            .is_some_and(|t| t.elapsed() < TICK_TIMEOUT);
+        // Some pause screens suspend ticks entirely. Continuous playback
+        // keeps advancing (silently, via the gain) even when tuned away.
+        let play = self.continuous
+            || self
+                .last_selected
+                .is_some_and(|t| t.elapsed() < TICK_TIMEOUT);
         if self.playing == play {
             return;
         }
@@ -366,8 +512,19 @@ impl Player {
                 "Playback paused"
             },
         );
-        if let Some(track) = &self.playback {
-            self.host.audio().stream_set_paused(track.handle, !play);
+        if let Some(track) = &mut self.playback {
+            let audio = self.host.audio();
+            if let Some(handle) = track.handle {
+                audio.stream_set_paused(handle, !play);
+            }
+            if track.spatial {
+                // Stop the audible chunk but keep decoded-but-unsubmitted
+                // frames: the cursor already passed them.
+                for &voice in &track.voices {
+                    audio.spatial_stop_voice(voice);
+                }
+                track.voices.clear();
+            }
             if !play {
                 wheel::set_progress(None);
             }
@@ -388,7 +545,13 @@ impl Player {
         let Some(track) = &mut self.playback else {
             return;
         };
-        match track.pump(self.speed) {
+        let source = self.source.map(|(_, source, _)| source);
+        let result = if track.spatial {
+            track.pump_spatial(self.speed, source, self.gain)
+        } else {
+            track.pump(self.speed)
+        };
+        match result {
             Ok(true) => {
                 // Natural completion always scrobbles when a duration is known;
                 // a track with no duration is left unscrobbled.
@@ -428,6 +591,10 @@ pub fn run(
         speed: 1.0,
         gain: 0.0,
         notifications: true,
+        continuous: true,
+        spatial: false,
+        normalize: true,
+        source: None,
         retry: None,
     };
     loop {

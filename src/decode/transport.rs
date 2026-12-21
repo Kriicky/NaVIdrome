@@ -14,6 +14,8 @@ pub(super) struct Transport {
     pub(super) speed: f64,
     output: Vec<f32>,
     offset: usize,
+    /// Per-track normalization gain, set once at open (1.0 when disabled).
+    gain: f32,
 }
 
 impl Transport {
@@ -25,7 +27,12 @@ impl Transport {
             speed: 1.0,
             output: Vec::with_capacity(2 * OUTPUT_FRAMES),
             offset: 0,
+            gain: 1.0,
         }
+    }
+
+    pub(super) fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
     }
 
     pub(super) fn position(&self, queued: usize) -> f64 {
@@ -69,7 +76,17 @@ impl Transport {
     }
 
     pub(super) fn append(&mut self, stereo: &[f32]) {
-        self.frames.extend(stereo.as_chunks::<2>().0);
+        if self.gain == 1.0 {
+            self.frames.extend(stereo.as_chunks::<2>().0);
+        } else {
+            self.frames.extend(
+                stereo
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|[l, r]| [l * self.gain, r * self.gain]),
+            );
+        }
         // Keep recent audio for instant direction changes, even with a full host queue.
         let discard = self.frames.len().saturating_sub(HISTORY + RATE as usize);
         self.frames.drain(..discard);
@@ -154,6 +171,16 @@ mod tests {
         audio.change_speed(-2., 0);
         assert!(audio.render());
         assert_eq!(&audio.samples()[..2], &[98.5, -98.5]);
+    }
+
+    #[test]
+    fn normalization_gain_scales_appended_frames_only() {
+        let mut audio = Transport::new();
+        audio.set_gain(2.0);
+        audio.append(&[0.25, -0.5, 0.1, 0.2]);
+        audio.change_speed(1.0, 0);
+        assert!(audio.render());
+        assert_eq!(&audio.samples()[..4], &[0.5, -1.0, 0.2, 0.4]);
     }
 
     #[test]

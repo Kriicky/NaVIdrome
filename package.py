@@ -56,6 +56,9 @@ def build(archive):
     ) as bundle:
         for path in [ROOT / "mod.toml", ROOT / "README.md", ROOT / "navidrome.example.toml", library, bridge]:
             bundle.write(path, f"{NAME}/{path.name}")
+        # The playlist helper ships in the archive too, so the README's
+        # `python3 tools/list_playlists.py` works from an extracted release.
+        bundle.write(ROOT / "tools" / "list_playlists.py", f"{NAME}/tools/list_playlists.py")
         add_notices(bundle, meta["packages"])
     staged.replace(archive)
 

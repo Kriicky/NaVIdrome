@@ -4,7 +4,7 @@
 
 ## NaVIdrome for PengVIn
 
-NaVIdrome 0.1.0 adds a 23rd radio station fed by a [Navidrome](https://www.navidrome.org),
+NaVIdrome adds a radio station fed by a [Navidrome](https://www.navidrome.org),
 [Jellyfin](https://jellyfin.org) or [Plex](https://www.plex.tv) server
 instead of a local folder. This Linux x86-64 preview targets GTA VI
 1.0.2.1 and PengVIn mod ABI 1.4. It needs no separate VISE install or external
@@ -30,7 +30,7 @@ it ASAP.
    username and password. Find playlist IDs with:
 
    ```sh
-   python3 tools/list_playlists.py   # from this repository
+   python3 navidrome/tools/list_playlists.py   # included in the release ZIP
    ```
 
    Pick `backend = "navidrome"`, `"jellyfin"` or `"plex"` and set the matching
@@ -41,8 +41,10 @@ it ASAP.
    a vehicle radio, headphones, or an in-world radio and select **NaVIdrome**
    at the end of the station list.
 
-Use only one mod that adds a radio station at a time. PengVIn's Spotify
-Radio example needs the same slot.
+NaVIdrome appends itself after whatever stations are already unlocked, so
+it can coexist with another station-adding mod (the wheel picks its own
+tile by append order). If another mod already occupies a slot, NaVIdrome
+lands just after it rather than hard-binding a fixed index.
 
 PengVIn's game process runs in a loopback-only network namespace, so all
 network I/O goes through the bundled `navidrome-bridge` helper program,
@@ -58,7 +60,9 @@ All, or "From navidrome.toml" to use the file verbatim. Changing it takes
 effect on the next poll (up to `poll_secs`, default 60s), the choice is
 remembered between sessions, and newly created playlists appear after a
 restart. The `source` in `navidrome.toml` sets the initial pick. The queue
-is re-fetched every `poll_secs`, so playlist edits sync without a restart:
+is re-fetched every `poll_secs`, so playlist edits sync without a restart;
+the Mod Menu's **Refresh playlist now** button refetches immediately instead
+of waiting out the poll.
 
 | Source | Meaning |
 | --- | --- |
@@ -93,6 +97,20 @@ reference mod: MP3, FLAC, PCM WAV, Ogg Vorbis, AAC and AAC in M4A.
 Cover art comes from `getCoverArt` (Navidrome), primary images (Jellyfin)
 or the track's `thumb` (Plex).
 
+**Normalize volume** (Mod Menu, on by default) measures each cached track
+once when it starts and scales it toward a common loudness, so a quiet
+recording and a loud one sit at the same level.
+
+**Keep playing when tuned away** (Mod Menu, on by default) keeps advancing
+through the queue silently while another station is tuned in, so tuning
+back lands on a different song.
+
+**Spatial audio** (Mod Menu, off by default) routes playback through the
+host's 3D mixer from the car's or speaker's position, with the player as
+the listener — the music fades and pans as you walk away instead of staying
+flat stereo. It is experimental and falls back to flat stereo when no
+source position is available.
+
 ## Controls
 
 Same as the reference mod:
@@ -102,7 +120,8 @@ Same as the reference mod:
   for next. Hold **D-pad Left** and squeeze **RT** to fast-forward or **LT**
   to rewind.
 - Under **Pause → Settings → PengVIn → Mods**, toggle D-pad shortcuts,
-  volume, gameplay notifications and playback.
+  volume, gameplay notifications and playback, and use **Refresh playlist
+  now** to refetch the queue immediately.
 
 ## Build from source
 

@@ -26,7 +26,8 @@ password = "your-password"
 #   genre:<name>               e.g. genre:Rock
 #   all                        whole library, album by album (max 200 albums
 #                              on Navidrome; max 5000 tracks on Jellyfin/Plex)
-# Find playlist IDs with:  python3 tools/list_playlists.py  (Navidrome only)
+# Find playlist IDs with:  python3 navidrome/tools/list_playlists.py  (Navidrome only,
+# included in the release ZIP)
 source = "playlist-name:Your Playlist"
 
 poll_secs = 60      # how often the queue is re-fetched from the server

@@ -20,6 +20,9 @@ pub struct Settings {
     pub volume: ConfigId,
     pub notifications: ConfigId,
     pub shortcuts: ConfigId,
+    pub normalize: ConfigId,
+    pub continuous: ConfigId,
+    pub spatial: ConfigId,
     hotkeys: Mutex<[Hotkey; 2]>,
 }
 
@@ -136,6 +139,50 @@ impl Settings {
                 0,
             )
             .ok_or("Could not register controller setting")?;
+        let normalize = cfg
+            .register_bool(
+                "normalize",
+                "Normalize volume",
+                "Measure each track when it starts and level it against the others, \
+                 so a quiet recording and a loud one sit at the same volume.",
+                true,
+                None,
+                0,
+            )
+            .ok_or("Could not register normalization setting")?;
+        let continuous = cfg
+            .register_bool(
+                "continuous_playback",
+                "Keep playing when tuned away",
+                "Keep advancing through the queue while another station is tuned \
+                 in (silently), so tuning back in lands on a different song.",
+                true,
+                None,
+                0,
+            )
+            .ok_or("Could not register continuous playback setting")?;
+        let spatial = cfg
+            .register_bool(
+                "spatial_audio",
+                "Spatial audio",
+                "Play through the game's 3D mixer from the car's or speaker's \
+                 position instead of flat stereo. Experimental.",
+                false,
+                None,
+                0,
+            )
+            .ok_or("Could not register spatial audio setting")?;
+        // Manual refresh: the poll thread already wakes on this flag, so a
+        // press refetches the queue now instead of waiting out poll_secs.
+        // Hosts without button support keep the periodic poll only.
+        let _ = cfg.register_button(
+            "refresh_playlist",
+            "Refresh playlist now",
+            "Fetch the current source again immediately, instead of waiting \
+             for the next poll.",
+            refresh_button,
+            user,
+        );
 
         // The SDK pins Radio before calling register, so the callbacks can
         // borrow its fields until shutdown.
@@ -158,6 +205,9 @@ impl Settings {
             volume,
             notifications,
             shortcuts,
+            normalize,
+            continuous,
+            spatial,
             hotkeys: Mutex::new([
                 Hotkey::new(host, next, "Next song"),
                 Hotkey::new(host, previous, "Previous song"),
@@ -329,6 +379,18 @@ fn apply_source(radio: &Radio, index: u32) {
     radio
         .host
         .log(LogLevel::Info, &format!("NaVIdrome source set to {label}"));
+}
+
+unsafe extern "C" fn refresh_button(user: usize, _: ConfigId) {
+    // SAFETY: PengVIn keeps the registered Radio at a stable address through shutdown.
+    let radio = unsafe { &*(user as *const Radio) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        radio.refresh.store(true, Ordering::Relaxed);
+        radio.host.log(
+            LogLevel::Info,
+            "NaVIdrome manual playlist refresh requested",
+        );
+    }));
 }
 
 unsafe extern "C" fn source_change(user: usize, _: ConfigId, index: u32) {
