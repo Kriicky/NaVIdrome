@@ -16,15 +16,16 @@ use std::sync::Mutex;
 
 use pengvin_mod::{Host, LogLevel};
 
+use crate::backend::{BackendClient, Server};
 use crate::bridge_protocol::read_response;
-use crate::navidrome::{self, Client, Config, Source, Track};
+use crate::navidrome::{self, Config, Source, Track};
 
 enum Inner {
     Helper {
         request: File,
         response: BufReader<File>,
     },
-    Direct(Client),
+    Direct(Server),
 }
 
 pub struct Bridge {
@@ -52,7 +53,7 @@ impl Bridge {
                     ),
                 );
                 Self {
-                    inner: Inner::Direct(Client::new(config)),
+                    inner: Inner::Direct(Server::new(config)),
                     scrobble,
                 }
             }

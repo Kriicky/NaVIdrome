@@ -1,7 +1,8 @@
-//! Minimal HTTP/1.1 GET over `std::net::TcpStream`.
+//! Minimal HTTP/1.1 over `std::net::TcpStream`.
 //!
-//! Navidrome on Tailscale is plain HTTP, so no TLS or HTTP-client crate is
-//! needed. Handles Content-Length and chunked bodies and follows redirects.
+//! Servers on Tailscale are plain HTTP, so no TLS or HTTP-client crate is
+//! needed. Handles Content-Length and chunked bodies and follows redirects
+//! for GET requests.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -172,7 +173,13 @@ fn read_chunked(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     }
 }
 
-fn get_once(url: &str, timeout: Duration) -> Result<Response, String> {
+fn request_once(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Response, String> {
     let parsed = parse_url(url)?;
     let addr = (parsed.host.as_str(), parsed.port)
         .to_socket_addrs()
@@ -187,13 +194,25 @@ fn get_once(url: &str, timeout: Duration) -> Result<Response, String> {
     stream
         .set_write_timeout(Some(timeout))
         .map_err(|e| format!("Setting write timeout: {e}"))?;
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: NaVIdrome/0.1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+    let mut request = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: NaVIdrome/0.1.0\r\nAccept: */*\r\nConnection: close\r\n",
         parsed.path, parsed.host, parsed.port
     );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(body) = body {
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
         .map_err(|e| format!("Sending HTTP request: {e}"))?;
+    if let Some(body) = body {
+        stream
+            .write_all(body)
+            .map_err(|e| format!("Sending HTTP body: {e}"))?;
+    }
     let (status, headers) = read_headers(&mut stream)?;
     let body = if headers
         .iter()
@@ -222,10 +241,21 @@ fn get_once(url: &str, timeout: Duration) -> Result<Response, String> {
     })
 }
 
-pub fn get(url: &str, timeout: Duration) -> Result<Response, String> {
+/// One request, following redirects for GET only (POST/PUT bodies are
+/// re-sent only by the caller if it wants them to be).
+pub fn request(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Response, String> {
     let mut current = url.to_owned();
     for _ in 0..5 {
-        let response = get_once(&current, timeout)?;
+        let response = request_once(method, &current, headers, body, timeout)?;
+        if method != "GET" {
+            return Ok(response);
+        }
         if !(300..400).contains(&response.status) {
             return Ok(response);
         }
@@ -242,6 +272,28 @@ pub fn get(url: &str, timeout: Duration) -> Result<Response, String> {
         };
     }
     Err("Too many HTTP redirects".into())
+}
+
+pub fn get(url: &str, timeout: Duration) -> Result<Response, String> {
+    request("GET", url, &[], None, timeout)
+}
+
+pub fn get_with(
+    url: &str,
+    headers: &[(String, String)],
+    timeout: Duration,
+) -> Result<Response, String> {
+    request("GET", url, headers, None, timeout)
+}
+
+pub fn send(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Response, String> {
+    request(method, url, headers, body, timeout)
 }
 
 #[cfg(test)]

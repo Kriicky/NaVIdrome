@@ -4,16 +4,18 @@
 
 ## NaVIdrome for PengVIn
 
-NaVIdrome 0.1.0 adds a 23rd radio station fed by a [Navidrome](https://www.navidrome.org)
-server instead of a local folder. This Linux x86-64 preview targets GTA VI
+NaVIdrome 0.1.0 adds a 23rd radio station fed by a [Navidrome](https://www.navidrome.org),
+[Jellyfin](https://jellyfin.org) or [Plex](https://www.plex.tv) server
+instead of a local folder. This Linux x86-64 preview targets GTA VI
 1.0.2.1 and PengVIn mod ABI 1.4. It needs no separate VISE install or external
 audio player, and talks plain HTTP — ideal for a server on Tailscale.
 
 It is a fork of [pengvin-custom-radio](https://github.com/Atitla/pengvin-custom-radio):
 the station registration, wheel, receiver detection and Symphonia decode
-pipeline are unchanged. The folder scanner is replaced by a Subsonic API
-client, tracks are downloaded into a local cache in their original format,
-and playback scrobbles back to the server.
+pipeline are unchanged. The folder scanner is replaced by a server client
+(Subsonic for Navidrome, JSON for Jellyfin and Plex), tracks are downloaded
+into a local cache in their original format, and playback scrobbles back to
+the server.
 
 ## Install
 
@@ -27,8 +29,10 @@ and playback scrobbles back to the server.
    python3 tools/list_playlists.py   # from this repository
    ```
 
-   The password is sent only as a salted MD5 token (Subsonic auth), never in
-   clear. The config file is *not* overwritten by update ZIPs.
+   Pick `backend = "navidrome"`, `"jellyfin"` or `"plex"` and set the matching
+   credentials: a username plus password or token for Navidrome/Jellyfin, or
+   just `token = "your X-Plex-Token"` for Plex. The config file is *not*
+   overwritten by update ZIPs.
 4. Enable **NaVIdrome** in the launcher and start the game normally. Turn on
    a vehicle radio, headphones, or an in-world radio and select **NaVIdrome**
    at the end of the station list.
@@ -56,10 +60,10 @@ is re-fetched every `poll_secs`, so playlist edits sync without a restart:
 | --- | --- |
 | `playlist:<id>` | One playlist by ID (stable if renamed) |
 | `playlist-name:<name>` | One playlist, resolved by name each poll |
-| `starred` | Your starred songs |
-| `random` | Shuffled `getRandomSongs`; reshuffles every 20 polls |
+| `starred` | Starred songs (Navidrome), favorites (Jellyfin), loved (Plex) |
+| `random` | Shuffled random songs; reshuffles every 20 polls |
 | `genre:<name>` | Songs by genre |
-| `all` | Whole library, album by album (max 200 albums) |
+| `all` | Whole music library (album by album on Navidrome, max 200 albums) |
 
 Playlists play shuffled by default (`shuffle = true` in `navidrome.toml`); other sources play in server order. All sources loop. Next/previous skip in either
 direction, and bad or unreachable tracks are skipped and retried on the
@@ -67,20 +71,23 @@ next poll.
 
 ## Scrobbling
 
-With `scrobble = true` (default) the mod sends `nowPlaying` when a track
-starts and a `scrobble` submission once half the track has played, or four
-minutes in, whichever comes first — the usual Subsonic rule. Scrobbles land
-in Navidrome's play history (and in plugins that read it, e.g.
-navidrome-wrapped).
+With `scrobble = true` (default) the mod reports the track when it starts
+and once half the track has played, or four minutes in, whichever comes
+first — the usual Subsonic rule. Navidrome gets `nowPlaying` + `scrobble`,
+Jellyfin gets `Sessions/Playing` + `Sessions/Playing/Progress`, and Plex
+gets `/:/timeline` + `/:/scrobble`. Scrobbles land in the server's play
+history (and in plugins that read it, e.g. navidrome-wrapped).
 
 ## Audio
 
-Tracks are fetched with `stream.view` in their **original format** (no
-transcoding) and cached under the mod's data directory
+Tracks are fetched in their **original format** (no transcoding) —
+`stream.view` for Navidrome, `/Items/{id}/Download` for Jellyfin, and the
+media part's `key` for Plex — and cached under the mod's data directory
 (`navidrome-cache/`). Cached tracks play instantly on repeat visits; delete
 that folder to clear the cache. Supported codecs are the same as the
 reference mod: MP3, FLAC, PCM WAV, Ogg Vorbis, AAC and AAC in M4A.
-Cover art comes from `getCoverArt`.
+Cover art comes from `getCoverArt` (Navidrome), primary images (Jellyfin)
+or the track's `thumb` (Plex).
 
 ## Controls
 
@@ -99,8 +106,9 @@ Use Linux x86-64, Rust with Cargo (tested with 1.100), Python 3 and
 FFmpeg for the smoke test. Place a PengVIn source checkout beside this
 repository, with its SDK at `../PengVIn/crates/pengvin-mod`. The tested
 revision is `bd66bedcb0c35edd55cee7e90a3a0a9e207dce47`. The smoke test
-runs the release ELF in the SDK's mock host against a Python mock
-Subsonic server serving generated sine-wave tracks.
+runs the release ELF in the SDK's mock host against Python mock servers
+speaking Subsonic (Navidrome), Jellyfin JSON and Plex JSON, serving
+generated sine-wave tracks.
 
 ```sh
 cargo test --locked
@@ -117,7 +125,8 @@ which was inspired by the
 [original GTA6 Custom Radio project](https://github.com/kunaiss/GTA-6-Custom-Radio-Station).
 The Rust mod is licensed under GPL-3.0-or-later. The mod uses PengVIn's
 Rust SDK, Symphonia, Rubato and image, and the Subsonic API implemented by
-Navidrome. The ZIP includes dependency notices and the GPL text in
-licenses/pengvin-mod/. It contains no game files or music.
+Navidrome, the Jellyfin and Plex APIs. The ZIP includes dependency notices
+and the GPL text in licenses/pengvin-mod/. It contains no game files or
+music.
 
 Portwatch id: portwatch-verify-jk7vp94nyywu

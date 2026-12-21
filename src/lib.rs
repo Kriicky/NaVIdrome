@@ -4,16 +4,20 @@
 //! Separate workers poll the Subsonic API, play audio and fetch covers. Only
 //! the overlay uploads artwork or draws the wheel.
 mod artwork;
+mod backend;
 mod bridge;
 mod bridge_protocol;
 mod controls;
 mod decode;
 mod http;
+mod jellyfin;
+mod json;
 mod library;
 mod md5;
 mod mix;
 mod navidrome;
 mod player;
+mod plex;
 mod receiver;
 mod station;
 

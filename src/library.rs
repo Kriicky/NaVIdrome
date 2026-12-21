@@ -1,4 +1,4 @@
-//! Poll the Navidrome source on a separate thread so a slow Tailscale
+//! Poll the server source on a separate thread so a slow Tailscale
 //! round-trip never blocks a game tick or audio. A changed queue is only
 //! published when the track list actually differs from the last one.
 use std::sync::atomic::{AtomicBool, Ordering};

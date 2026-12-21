@@ -1,25 +1,32 @@
 # NaVIdrome configuration — copy to navidrome.toml in this folder
 # (navidrome/<package dir>), fill in your details, and restart the game.
-# The password is sent as a salted MD5 token (Subsonic auth); if the
-# server rejects salted tokens, the mod falls back to a plain `p`.
 # This file is not included in update ZIPs, so extracting an update over
 # it keeps your settings.
 
-# Your Navidrome server. Plain HTTP only (Tailscale) — no TLS support yet.
+# Which server protocol to speak: "navidrome" (Subsonic API), "jellyfin"
+# or "plex". Plain HTTP only (Tailscale) — no TLS support yet.
+backend = "navidrome"
 server = "http://192.168.1.10:4533"
 
+# Navidrome / Jellyfin: username plus a password or an API token.
+# The password is sent as a salted MD5 token (Subsonic auth) or via
+# Jellyfin's AuthenticateByName; if the Subsonic server rejects salted
+# tokens, the mod falls back to a plain `p`.
 username = "your-username"
 password = "your-password"
 # token = "your-api-token"   # alternative: use a token instead of password
+# Plex: set token = "your X-Plex-Token" instead; username/password unused.
 
 # What the station plays. One of:
 #   playlist:<id>              e.g. playlist:42
 #   playlist-name:<name>       resolved by name on every poll
-#   starred                    your starred songs
+#   starred                    Navidrome: starred; Jellyfin: favorites;
+#                              Plex: loved tracks
 #   random                     shuffled; reshuffles every 20 polls
 #   genre:<name>               e.g. genre:Rock
-#   all                        whole library, album by album (max 200 albums)
-# Find playlist IDs with:  python3 tools/list_playlists.py
+#   all                        whole library, album by album (max 200 albums
+#                              on Navidrome; max 5000 tracks on Jellyfin/Plex)
+# Find playlist IDs with:  python3 tools/list_playlists.py  (Navidrome only)
 source = "playlist-name:Your Playlist"
 
 poll_secs = 60      # how often the queue is re-fetched from the server

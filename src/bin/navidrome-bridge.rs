@@ -7,31 +7,58 @@
 //! response on stdout; status lines go to stderr. See bridge_protocol.rs.
 #![allow(dead_code)]
 
+#[path = "../backend.rs"]
+mod backend;
 #[path = "../bridge_protocol.rs"]
 mod bridge_protocol;
 #[path = "../http.rs"]
 mod http;
+#[path = "../jellyfin.rs"]
+mod jellyfin;
+#[path = "../json.rs"]
+mod json;
 #[path = "../md5.rs"]
 mod md5;
 #[path = "../navidrome.rs"]
 mod navidrome;
+#[path = "../plex.rs"]
+mod plex;
 
 use std::io::{BufRead, BufReader};
 
-use navidrome::{Client, Config};
+use backend::{BackendClient, Server};
+use navidrome::{Backend, Config};
 
-fn negotiate(config: Config) -> Client {
-    let client = Client::new(config.clone());
+fn negotiate(config: Config) -> Server {
+    // Jellyfin and Plex authenticate per-request, so a ping is enough to
+    // confirm reachability; only Subsonic needs the salted/plain dance.
+    if config.backend != Backend::Navidrome {
+        let server = Server::new(config.clone());
+        match server.ping() {
+            Ok(version) => eprintln!(
+                "navidrome-bridge: connected to {} ({} server {version})",
+                config.server,
+                config.backend.name()
+            ),
+            Err(error) => eprintln!(
+                "navidrome-bridge: could not reach {} ({}: {error})",
+                config.server,
+                config.backend.name()
+            ),
+        }
+        return server;
+    }
+    let client = navidrome::Client::new(config.clone());
     match client.ping() {
         Ok(version) => {
             eprintln!(
                 "navidrome-bridge: connected to {} (server {version}, salted MD5 auth)",
                 config.server
             );
-            client
+            Server::Navidrome(client)
         }
         Err(salted_error) => {
-            let plain = Client::new(config.clone()).with_plain_auth();
+            let plain = navidrome::Client::new(config.clone()).with_plain_auth();
             match plain.ping() {
                 Ok(version) => {
                     eprintln!(
@@ -42,7 +69,7 @@ fn negotiate(config: Config) -> Client {
                         "navidrome-bridge: connected to {} (server {version}, plain auth)",
                         config.server
                     );
-                    plain
+                    Server::Navidrome(plain)
                 }
                 Err(plain_error) => {
                     eprintln!(
@@ -51,14 +78,14 @@ fn negotiate(config: Config) -> Client {
                         config.server
                     );
                     // Keep trying on each request; the server may come back.
-                    client
+                    Server::Navidrome(client)
                 }
             }
         }
     }
 }
 
-fn handle(client: &Client, request: &str) -> Result<Vec<u8>, String> {
+fn handle(client: &Server, request: &str) -> Result<Vec<u8>, String> {
     let mut parts = request.split_whitespace();
     match parts.next() {
         Some("PING") => Ok(client.ping()?.into_bytes()),

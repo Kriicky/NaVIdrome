@@ -77,8 +77,41 @@ impl Source {
     }
 }
 
+/// Which server speaks which protocol. `token` means a Subsonic `t` for
+/// Navidrome, an API key for Jellyfin, and an `X-Plex-Token` for Plex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Backend {
+    #[default]
+    Navidrome,
+    Jellyfin,
+    Plex,
+}
+
+impl Backend {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "navidrome" => Ok(Self::Navidrome),
+            "jellyfin" => Ok(Self::Jellyfin),
+            "plex" => Ok(Self::Plex),
+            other => Err(format!(
+                "Unknown backend {other:?}: use navidrome, jellyfin or plex"
+            )),
+        }
+    }
+
+    #[allow(dead_code)] // Only the bridge binary logs the backend name
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Navidrome => "navidrome",
+            Self::Jellyfin => "jellyfin",
+            Self::Plex => "plex",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub backend: Backend,
     pub server: String,
     pub username: String,
     pub password: Option<String>,
@@ -105,6 +138,7 @@ fn unquote(value: &str) -> String {
 /// Minimal `key = "value"` parser for navidrome.toml. Unknown keys are an
 /// error so a typo cannot silently fall back to a default.
 pub fn parse_config(text: &str) -> Result<Config, String> {
+    let mut backend = Backend::default();
     let mut server = "http://192.168.1.10:4533".to_owned();
     let mut username: Option<String> = None;
     let mut password: Option<String> = None;
@@ -141,6 +175,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         }
         let value = unquote(value);
         match key {
+            "backend" => backend = Backend::parse(&value)?,
             "server" => server = value,
             "username" => username = Some(value),
             "password" => password = Some(value),
@@ -178,8 +213,8 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             }
             other => {
                 return Err(format!(
-                    "navidrome.toml line {}: unknown key {other:?} (known: server, username, \
-                     password, token, source, poll_secs, random_size, shuffle, scrobble)",
+                    "navidrome.toml line {}: unknown key {other:?} (known: backend, server, \
+                     username, password, token, source, poll_secs, random_size, shuffle, scrobble)",
                     line_no + 1
                 ));
             }
@@ -191,17 +226,32 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     if server.is_empty() {
         return Err("server must not be empty".into());
     }
-    let Some(username) = username.filter(|u| !u.is_empty()) else {
-        return Err("navidrome.toml is missing username".into());
-    };
+    // Plex authenticates with a token alone; Navidrome and Jellyfin need a
+    // username plus either a password or a token.
     let password = password.filter(|p| !p.is_empty());
     let token = token.filter(|t| !t.is_empty());
-    if password.is_none() && token.is_none() {
-        return Err("navidrome.toml needs either password or token".into());
+    match backend {
+        Backend::Plex => {
+            if token.is_none() {
+                return Err(
+                    "navidrome.toml needs a token for the plex backend (your X-Plex-Token)"
+                        .to_owned(),
+                );
+            }
+        }
+        _ => {
+            if username.as_deref().is_none_or(str::is_empty) {
+                return Err("navidrome.toml is missing username".into());
+            }
+            if password.is_none() && token.is_none() {
+                return Err("navidrome.toml needs either password or token".into());
+            }
+        }
     }
     Ok(Config {
+        backend,
         server,
-        username,
+        username: username.unwrap_or_default(),
         password,
         token,
         source,
@@ -749,6 +799,31 @@ mod tests {
         );
         let token_only = parse_config("username = \"x\"\ntoken = \"abc\"\n").unwrap();
         assert_eq!(token_only.token.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn backend_defaults_and_auth_rules_per_backend() {
+        let config = parse_config("username = \"demo\"\npassword = \"secret\"\n").unwrap();
+        assert_eq!(config.backend, Backend::Navidrome);
+        let jellyfin =
+            parse_config("backend = \"jellyfin\"\nusername = \"demo\"\ntoken = \"key\"\n").unwrap();
+        assert_eq!(jellyfin.backend, Backend::Jellyfin);
+        assert_eq!(jellyfin.token.as_deref(), Some("key"));
+        // Plex needs only a token; username and password are optional.
+        let plex = parse_config("backend = \"plex\"\ntoken = \"plex-token\"\n").unwrap();
+        assert_eq!(plex.backend, Backend::Plex);
+        assert_eq!(plex.username, "");
+        assert!(
+            parse_config("backend = \"plex\"\nusername = \"demo\"\n")
+                .unwrap_err()
+                .contains("token")
+        );
+        assert!(
+            parse_config("backend = \"jellyfin\"\npassword = \"secret\"\n")
+                .unwrap_err()
+                .contains("username")
+        );
+        assert!(parse_config("backend = \"emby\"\n").is_err());
     }
 
     #[test]
