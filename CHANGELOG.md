@@ -18,7 +18,8 @@ pre-releases on the way to the next main release.
   button refetches the queue immediately instead of waiting out the poll.
 - **Normalize volume, keep playing when tuned away, and spatial audio**
   Mod Menu settings. Spatial playback routes through the host's 3D mixer
-  from the car or loudest world speaker.
+  from the car or loudest world speaker, staying attached as the car
+  moves and after stepping out.
 - `tools/list_playlists.py` is now bundled in the release ZIP.
 
 ### Changed
@@ -41,11 +42,47 @@ pre-releases on the way to the next main release.
 
 ## [0.2.0]
 
-- Jellyfin and Plex backends alongside Navidrome, with the same sources
-  and scrobble rule.
-- Playlist picker in the Mod Menu; shuffling by default.
+### Added
+
+- **Jellyfin and Plex backends** alongside Navidrome, selected with the
+  `backend` key in `navidrome.toml`. All six sources (`playlist:`,
+  `playlist-name:`, `starred`, `random`, `genre:`, `all`) and the same
+  scrobble rule work on every backend.
+- **Token-only auth** for Plex (`X-Plex-Token`); Navidrome and Jellyfin
+  accept either username + password or a `token`.
+
+### Fixed
+
+- Jellyfin 12 disables legacy authorization: the client identity is now
+  sent in the `Authorization: MediaBrowser …` header, with the legacy
+  `X-Emby-*` forms kept for older servers.
 
 ## [0.1.0]
 
-- First preview: Navidrome playlists on vehicle radios, headphones,
-  phone radio, and interactive stereos.
+### Added
+
+- First preview: a PengVIn radio mod (fork of PengVIn's custom-radio
+  example) fed by a Navidrome server instead of a local folder, playing
+  on vehicle radios, headphones, phone radio, and interactive stereos.
+- **Sources:** `playlist:<id>`, `playlist-name:<name>`, `starred`,
+  `random`, `genre:<name>`, and `all`. Playlists are re-polled so edits
+  sync, and shuffle is on by default.
+- **Scrobbling** at 50% of the track or 4 minutes, so plays count on
+  the server.
+- **Mod Menu source picker**, populated from the server at startup; the
+  `source` in `navidrome.toml` sets the initial pick.
+- Tracks stream in their **original format** (no transcode) and are
+  cached locally; cover art comes from the server.
+- Plain HTTP only, suited to a server on Tailscale.
+- `tools/list_playlists.py` helper to list server playlists and IDs.
+- Auth negotiated at startup: salted MD5 first, plain password fallback.
+
+### Fixed
+
+- The station re-installs when the game rebuilds the radio registry,
+  and retries instead of stopping on transient registry mismatches.
+
+### Notes
+
+- All network I/O goes through a host-side `navidrome-bridge` helper,
+  because the game process runs in a loopback-only network namespace.
