@@ -263,11 +263,13 @@ impl Trigger {
 }
 
 impl Buttons {
-    // PengVIn sorts PadChord buttons face-first. Require Left on the prior sample instead.
+    // Like desktop-radio's `skips`: Left is tested on the current reading,
+    // so a chord arriving in a single poll still registers. A trigger
+    // already down before Left was pressed is never captured.
     fn sample(&mut self, pad: &mut Pad, active: bool) -> Option<Event> {
         let down = pad.buttons;
         let last = std::mem::replace(&mut self.last, down);
-        let armed = active && down & last & PAD_DPAD_LEFT != 0;
+        let armed = active && down & PAD_DPAD_LEFT != 0;
         let left = self.left.sample(&mut pad.left_trigger, armed);
         let right = self.right.sample(&mut pad.right_trigger, armed);
         self.speed = match (left, right) {
@@ -463,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_requires_left_first_and_fires_once_per_tap() {
+    fn shortcut_fires_once_per_tap_and_releases_consumed() {
         let mut buttons = Buttons::default();
         let mut chord = Pad {
             buttons: PAD_DPAD_LEFT | PAD_X,
@@ -473,8 +475,6 @@ mod tests {
             buttons: PAD_DPAD_LEFT,
             ..Pad::default()
         };
-        assert!(buttons.sample(&mut chord, true).is_none());
-        assert_eq!(buttons.consumed, 0);
         buttons.sample(&mut left, true);
         assert!(matches!(
             buttons.sample(&mut chord, true),
@@ -492,6 +492,22 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_chord_in_a_single_poll_registers() {
+        // desktop-radio semantics: Left is tested on the current reading,
+        // so pressing Left and X together still fires.
+        let mut buttons = Buttons::default();
+        let mut chord = Pad {
+            buttons: PAD_DPAD_LEFT | PAD_X,
+            ..Pad::default()
+        };
+        assert!(matches!(
+            buttons.sample(&mut chord, true),
+            Some(Event::Previous)
+        ));
+        assert_eq!(buttons.consumed, PAD_X);
+    }
+
+    #[test]
     fn pads_are_independent_and_stale_ticks_disable_shortcuts() {
         let mut controls = Controls::default();
         controls.tick(true, Instant::now());
@@ -500,8 +516,9 @@ mod tests {
             ..Pad::default()
         };
         controls.sample(0, &mut pad);
+        controls.sample(1, &mut pad);
         pad.buttons |= PAD_B;
-        assert!(controls.sample(1, &mut pad).1.is_none());
+        assert!(matches!(controls.sample(1, &mut pad).1, Some(Event::Next)));
         assert!(controls.sample(8, &mut pad).1.is_none());
         controls.tick(true, Instant::now() - TICK_TIMEOUT);
         assert!(controls.sample(0, &mut pad).1.is_none());

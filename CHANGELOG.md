@@ -3,6 +3,15 @@
 All notable changes to NaVIdrome are documented here. Dev builds are
 pre-releases on the way to the next main release.
 
+## [0.3.1-dev.1] — Dev build
+
+### Changed
+
+- Controller binding now follows desktop-radio: D-pad Left is tested on
+  the current reading, so pressing Left and X/B together in a single
+  poll registers instead of being missed. The RT/LT seek capture keeps
+  its "don't steal a pre-held trigger" behavior.
+
 ## [0.3.0-dev.1] — Dev build
 
 ### Added
