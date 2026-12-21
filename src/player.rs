@@ -69,7 +69,8 @@ pub enum Event {
         time: Instant,
         state: State,
         speed: f64,
-        volume: i64,
+        /// The game's own radio volume (radio slider × master), 0..1.
+        radio_volume: f32,
         notifications: bool,
         continuous: bool,
         spatial: bool,
@@ -303,7 +304,7 @@ impl Player {
                 time,
                 state,
                 speed,
-                volume,
+                radio_volume,
                 notifications,
                 continuous,
                 spatial,
@@ -315,7 +316,7 @@ impl Player {
                 self.spatial = spatial;
                 self.normalize = normalize;
                 self.source = source;
-                self.tick(time, state, volume, notifications);
+                self.tick(time, state, radio_volume, notifications);
             }
             Event::Next | Event::Previous if self.playing => {
                 self.playlist.backwards = matches!(event, Event::Previous);
@@ -326,7 +327,7 @@ impl Player {
         }
     }
 
-    fn tick(&mut self, time: Instant, state: State, volume: i64, notifications: bool) {
+    fn tick(&mut self, time: Instant, state: State, radio_volume: f32, notifications: bool) {
         self.notifications = notifications;
         // Walking past a speaker changes its gain almost every tick.
         let still_on_speaker = matches!(
@@ -336,7 +337,7 @@ impl Player {
         if self.previous != Some(state) && !still_on_speaker {
             self.host.log(
                 LogLevel::Info,
-                &format!("Radio state {state:?}, volume {volume}%"),
+                &format!("Radio state {state:?}, radio volume {radio_volume:.2}"),
             );
         }
         self.previous = Some(state);
@@ -349,11 +350,17 @@ impl Player {
         } else {
             1.0
         };
-        let gain = volume.clamp(0, 100) as f32 / 100.0 * state.gain() * speed_gain * presence;
-        if let Some((listener, _, yaw)) = self.source {
-            self.host
-                .audio()
-                .spatial_set_listener(listener[0], listener[1], listener[2], yaw);
+        let gain = radio_volume.clamp(0.0, 1.0) * state.gain() * speed_gain * presence;
+        if let Some((listener, source_pos, yaw)) = self.source {
+            let audio = self.host.audio();
+            audio.spatial_set_listener(listener[0], listener[1], listener[2], yaw);
+            // Keep the currently playing chunk attached to the car or
+            // speaker instead of leaving it at the submission position.
+            if let Some(track) = &self.playback {
+                for &voice in &track.voices {
+                    audio.spatial_move_voice(voice, source_pos[0], source_pos[1], source_pos[2]);
+                }
+            }
         }
         if self.gain != gain
             && let Some(track) = &self.playback

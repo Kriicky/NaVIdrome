@@ -99,7 +99,9 @@ or the track's `thumb` (Plex).
 
 **Normalize volume** (Mod Menu, on by default) measures each cached track
 once when it starts and scales it toward a common loudness, so a quiet
-recording and a loud one sit at the same level.
+recording and a loud one sit at the same level. With normalization on,
+NaVIdrome follows the game's radio volume slider (radio × master) instead
+of having its own volume control.
 
 **Keep playing when tuned away** (Mod Menu, on by default) keeps advancing
 through the queue silently while another station is tuned in, so tuning
@@ -120,8 +122,9 @@ Same as the reference mod:
   for next. Hold **D-pad Left** and squeeze **RT** to fast-forward or **LT**
   to rewind.
 - Under **Pause → Settings → PengVIn → Mods**, toggle D-pad shortcuts,
-  volume, gameplay notifications and playback, and use **Refresh playlist
-  now** to refetch the queue immediately.
+  gameplay notifications and playback, and use **Refresh playlist
+  now** to refetch the queue immediately. There is no volume slider:
+  normalized tracks follow the game's own radio volume.
 
 ## Build from source
 

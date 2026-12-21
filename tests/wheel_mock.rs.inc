@@ -126,6 +126,9 @@ fn setup() {
     ptr(BASE + 0xab5cdf8, MANAGER);
     num(MANAGER + 0x840, 141);
     num(MANAGER + 0x964, 22);
+    // Radio volume sliders (0..10): 6 × 10 gives the old 60% default gain.
+    num(BASE + 0x9f15e98, 6);
+    num(BASE + 0x9f15eac, 10);
     for i in 0..141 {
         let station = BASE + 0x18000 + i * 0x500;
         let desc = station + 0x400;

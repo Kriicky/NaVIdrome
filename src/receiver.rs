@@ -2,7 +2,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pengvin_mod::hooks::Natives;
+use pengvin_mod::{Host, hooks::Natives};
 
 use crate::station::{STATION_KEY, STOCK_UNLOCKED, speakers};
 
@@ -17,6 +17,7 @@ struct SpeakerScan {
 }
 
 pub struct Receiver {
+    host: Host,
     api: Natives,
     player: u64,
     vehicle: u64,
@@ -36,6 +37,9 @@ pub struct Receiver {
     speakers: Mutex<SpeakerScan>,
     paused: u64,
     frame_time: u64,
+    /// Last vehicle the player sat in, so spatial audio can keep sourcing
+    /// from the car after the player steps out (engine still running).
+    last_vehicle: Mutex<Option<Entity>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,13 +112,15 @@ impl State {
 }
 
 impl Receiver {
-    pub fn resolve(api: Natives) -> Result<Self, String> {
+    pub fn resolve(host: Host) -> Result<Self, String> {
+        let api = host.natives();
         let find = |name| {
             api.resolve(name)
                 .filter(|&id| api.exists(id))
                 .ok_or_else(|| format!("Missing game function {name}"))
         };
         Ok(Self {
+            host,
             api,
             player: find("PLAYER::PLAYER_PED_ID")?,
             vehicle: find("PED::GET_VEHICLE_PED_IS_USING")?,
@@ -134,7 +140,26 @@ impl Receiver {
             heading: find("ENTITY::GET_ENTITY_HEADING")?,
             paused: find("MISC::_GET_PAUSE_STATE_FLAGS")?,
             frame_time: find("MISC::GET_FRAME_TIME")?,
+            last_vehicle: Mutex::new(None),
         })
+    }
+
+    /// The game's own radio volume, mirroring the native category scaling
+    /// (`radio * 0.01 * master`, both sliders 0..10) from the cached
+    /// settings the title publishes. `None` when the values look wrong.
+    pub fn radio_volume(&self) -> Option<f32> {
+        let base = self.host.title_base();
+        let mut buf = [0u8; 4];
+        let mut read = |offset: usize| -> Option<u32> {
+            self.host
+                .memory()
+                .read(base + offset, &mut buf)
+                .then_some(u32::from_le_bytes(buf))
+        };
+        let radio = read(0x9f15e98)?;
+        let master = read(0x9f15eac)?;
+        // Divide by 100 so 6 × 10 lands on exactly 0.6.
+        (radio <= 10 && master <= 10).then_some((radio as f32 * master as f32) / 100.0)
     }
 
     pub fn sample(&self) -> State {
@@ -211,12 +236,25 @@ impl Receiver {
         let seated = unsafe { self.api.call::<1>(self.seated, &ped) }?[0] & 255 != 0;
         let source = if seated {
             let vehicle = unsafe { self.api.call::<2>(self.vehicle, &[ped[0], ped[1], 0]) }?;
+            if let Ok(mut last) = self.last_vehicle.lock() {
+                *last = (vehicle != [0; 2]).then_some(vehicle);
+            }
             if vehicle != [0; 2] {
                 self.position(vehicle).unwrap_or(listener)
             } else {
                 listener
             }
+        } else if let Some(vehicle) = self.last_vehicle.lock().ok().and_then(|last| *last)
+            && self.powered(vehicle) == Some(true)
+            && self.station_of(vehicle) == Some(STATION_KEY)
+        {
+            // Still attached to the car after stepping out: fade as the
+            // player walks away instead of snapping to their own position.
+            self.position(vehicle).unwrap_or(listener)
         } else {
+            if let Ok(mut last) = self.last_vehicle.lock() {
+                *last = None;
+            }
             self.speaker_scan(ped)
                 .map(|(pos, _)| pos)
                 .unwrap_or(listener)

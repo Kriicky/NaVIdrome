@@ -17,7 +17,6 @@ use crate::{
 
 pub struct Settings {
     pub enabled: ConfigId,
-    pub volume: ConfigId,
     pub notifications: ConfigId,
     pub shortcuts: ConfigId,
     pub normalize: ConfigId,
@@ -103,19 +102,8 @@ impl Settings {
                 0,
             )
             .ok_or("Could not register playback setting")?;
-        let volume = cfg
-            .register_int(
-                "volume",
-                "Music volume",
-                "Navidrome music volume in percent.",
-                60,
-                0,
-                100,
-                5,
-                None,
-                0,
-            )
-            .ok_or("Could not register volume")?;
+        // No volume slider here: with per-track normalization the level
+        // follows the game's own radio volume (radio slider × master).
         let notifications = cfg
             .register_bool(
                 "gameplay_notifications",
@@ -202,7 +190,6 @@ impl Settings {
             .ok_or("Could not register previous song")?;
         Ok(Self {
             enabled,
-            volume,
             notifications,
             shortcuts,
             normalize,

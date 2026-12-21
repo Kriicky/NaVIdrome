@@ -73,7 +73,7 @@ impl NativeMod for Radio {
         if host.title_timestamp() != 1794606036 || host.title_image_size() != 0x0b06d000 {
             return Err("NaVIdrome requires title build 1.0.2.1".into());
         }
-        let receiver = Receiver::resolve(host.natives())?;
+        let receiver = Receiver::resolve(host)?;
         let package = Path::new(host.mod_dir()).to_owned();
         let config_path = package.join("navidrome.toml");
         let text = std::fs::read_to_string(&config_path).map_err(|_| {
@@ -244,7 +244,7 @@ impl NativeMod for Radio {
             time,
             state,
             speed,
-            volume: config.get_int(settings.volume),
+            radio_volume: self.receiver.radio_volume().unwrap_or(0.6),
             notifications: config.get_bool(settings.notifications),
             continuous: config.get_bool(settings.continuous),
             spatial,
