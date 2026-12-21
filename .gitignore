@@ -3,6 +3,7 @@ __pycache__/
 
 # Local config (contains your password) and build artifacts
 /navidrome.toml
+/Notes.md
 /*.zip
 *.so
 *.flac

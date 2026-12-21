@@ -38,7 +38,7 @@ const SITES: &[(usize, usize, u64)] = &[
     (0x530d5e0, 8, 0x8cf4d7d89571d65b),
     (0x4ffe10, 14, 0x17bd2e99a5abc620),
     // Radio/master volume sliders published by the settings callback.
-    (0x53a58c0, 41, 0x75313d9ce93ae864),
+    (0x53a58c0, 41, 0x33f08e1d57cbdfbf),
     (0x615b9e0, 4, 0x102f15ceb083ca90),
     (0x57f9a25, 36, 0xfd2cac0270f6495b),
 ];
