@@ -673,4 +673,40 @@ fn radio_smoke() {
     );
     assert_eq!(LOCKED.load(SeqCst), 0);
     assert_eq!(LOCK_ERRORS.load(SeqCst), 0);
+
+    // A station that moved to another slot is re-adopted, not stopped.
+    put(MANAGER, &original);
+    *SCENARIO.lock().unwrap() = Off;
+    assert!(unsafe { entry(&host, &mut cb) });
+    unsafe { cb.tick.unwrap()(cb.user, 0, 0.02, true) };
+    let ours = snapshot()[0x40 + 22 * 8..0x40 + 23 * 8].to_vec();
+    // Move our entry to slot 23, leaving something else at slot 22.
+    ptr(MANAGER + 0x40 + 22 * 8, NEW + 0x300);
+    ptr(MANAGER + 0x40 + 23 * 8, u64::from_le_bytes(ours.clone().try_into().unwrap()) as usize);
+    unsafe { cb.tick.unwrap()(cb.user, 1, 0.02, true) };
+    let moved = snapshot();
+    assert_eq!(&moved[0x40 + 23 * 8..0x40 + 24 * 8], &ours);
+    assert_eq!(&moved[0x840..0x844], &142u32.to_le_bytes());
+    assert!(
+        log.entries()
+            .iter()
+            .any(|(_, line)| line.contains("re-adopted"))
+    );
+    unsafe { cb.shutdown.unwrap()(cb.user) };
+    // Restore removes the re-adopted slot 23, shifting the tail back.
+    let restored = snapshot();
+    assert_eq!(&restored[0x840..0x844], &141u32.to_le_bytes());
+    assert_eq!(&restored[0x964..], &22u32.to_le_bytes());
+    assert_eq!(
+        &restored[0x40 + 22 * 8..0x40 + 23 * 8],
+        &moved[0x40 + 22 * 8..0x40 + 23 * 8]
+    );
+    assert_eq!(
+        &restored[0x40 + 23 * 8..0x40 + 24 * 8],
+        &moved[0x40 + 24 * 8..0x40 + 25 * 8]
+    );
+    assert_eq!(&restored[0x40 + 141 * 8..0x40 + 142 * 8], &[0; 8]);
+    assert_eq!(LOCKED.load(SeqCst), 0);
+    assert_eq!(LOCK_ERRORS.load(SeqCst), 0);
+    put(MANAGER, &original);
 }

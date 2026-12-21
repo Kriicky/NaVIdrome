@@ -22,6 +22,9 @@ pub(super) struct Registry {
     pub(super) stopped: bool,
     installed: Option<Installation>,
     mismatch_logged: bool,
+    /// Failed re-install attempts after a published-counts mismatch,
+    /// before giving up and stopping for good.
+    reinstall_tries: u32,
 }
 
 struct Installation {
@@ -51,6 +54,7 @@ impl Registry {
             stopped: false,
             installed: None,
             mismatch_logged: false,
+            reinstall_tries: 0,
         })
     }
 
@@ -63,18 +67,41 @@ impl Registry {
         let Some(manager) = s.ptr(s.base + MANAGER) else {
             return Ok(false);
         };
-        if let Some(installed) = &self.installed {
-            let manager_ok = installed.manager == manager;
-            let slot_ok = s.ptr(manager + TABLE + installed.slot * 8) == Some(installed.station);
+        // Snapshot the install record so the checks below can update it.
+        let installed = self.installed.as_ref().map(|i| {
+            (
+                i.manager,
+                i.station,
+                i.slot,
+                i.pre_total,
+                i.pre_unlocked,
+                i.total,
+                i.unlocked,
+            )
+        });
+        let mut reinstalling = false;
+        if let Some((
+            inst_manager,
+            inst_station,
+            inst_slot,
+            pre_total,
+            pre_unlocked,
+            inst_total,
+            inst_unlocked,
+        )) = installed
+        {
+            let manager_ok = inst_manager == manager;
+            let slot_ok = s.ptr(manager + TABLE + inst_slot * 8) == Some(inst_station);
             // Counts may grow past ours when another mod appends after us;
             // only shrinking below our published counts is suspicious.
             let counts_ok = s
                 .u32(manager + TOTAL)
-                .is_some_and(|n| n as usize >= installed.total)
+                .is_some_and(|n| n as usize >= inst_total)
                 && s.u32(manager + UNLOCKED)
-                    .is_some_and(|n| n as usize >= installed.unlocked);
+                    .is_some_and(|n| n as usize >= inst_unlocked);
             if manager_ok && slot_ok && counts_ok {
                 self.mismatch_logged = false;
+                self.reinstall_tries = 0;
                 return Ok(true);
             }
             // The game may have rebuilt the radio registry (e.g. after a
@@ -83,8 +110,8 @@ impl Registry {
             // nor pre-install, the game is mid-rebuild: wait and retry next
             // tick instead of stopping for good.
             if s.ptr(s.base + MANAGER) == Some(manager)
-                && s.u32(manager + TOTAL) == Some(installed.pre_total as u32)
-                && s.u32(manager + UNLOCKED) == Some(installed.pre_unlocked as u32)
+                && s.u32(manager + TOTAL) == Some(pre_total as u32)
+                && s.u32(manager + UNLOCKED) == Some(pre_unlocked as u32)
             {
                 s.host.log(
                     LogLevel::Info,
@@ -95,10 +122,55 @@ impl Registry {
                 );
                 self.installed = None;
                 self.mismatch_logged = false;
+                self.reinstall_tries = 0;
+                reinstalling = true;
             } else if counts_ok {
-                // Counts are published but the slot or manager moved: a
-                // foreign change, not a rebuild. Stop rather than fight it.
-                return Err("radio registry changed");
+                // Counts are published but the slot or manager moved: the
+                // game may have reordered the table or rebuilt it without
+                // resetting counts. Re-adopt our entry if it is still in
+                // the table, otherwise re-install from scratch a few
+                // times before giving up and stopping for good.
+                let (Some(total), Some(unlocked)) =
+                    (s.u32(manager + TOTAL), s.u32(manager + UNLOCKED))
+                else {
+                    return Ok(false);
+                };
+                let (total, unlocked) = (total as usize, unlocked as usize);
+                let found = (0..total.min(TABLE_CAPACITY))
+                    .find(|&i| s.ptr(manager + TABLE + i * 8) == Some(inst_station));
+                if let Some(found_slot) = found {
+                    if let Some(installed) = &mut self.installed {
+                        installed.slot = found_slot;
+                        installed.manager = manager;
+                        installed.total = total;
+                        installed.unlocked = unlocked;
+                    }
+                    s.host.log(
+                        LogLevel::Info,
+                        &format!(
+                            "NaVIdrome station moved from slot {inst_slot} to {found_slot}; \
+                             re-adopted"
+                        ),
+                    );
+                    self.reinstall_tries = 0;
+                    return Ok(true);
+                }
+                if self.reinstall_tries < 3 {
+                    self.reinstall_tries += 1;
+                    s.host.log(
+                        LogLevel::Warn,
+                        &format!(
+                            "radio registry changed (manager {manager_ok}, slot {slot_ok}, \
+                             total {total}, unlocked {unlocked}); re-installing NaVIdrome \
+                             (attempt {})",
+                            self.reinstall_tries
+                        ),
+                    );
+                    self.installed = None;
+                    reinstalling = true;
+                } else {
+                    return Err("radio registry changed");
+                }
             } else {
                 if !self.mismatch_logged {
                     self.mismatch_logged = true;
@@ -146,9 +218,20 @@ impl Registry {
             return Ok(false);
         }
         let lock = RadioLock::acquire(s, manager).ok_or("radio lock unavailable")?;
-        let installed = lock.install(total, unlocked)?;
+        let installed = match lock.install(total, unlocked) {
+            Ok(installed) => installed,
+            Err(error) if reinstalling => {
+                s.host.log(
+                    LogLevel::Warn,
+                    &format!("NaVIdrome re-install failed ({error}); retrying"),
+                );
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
         let slot = installed.slot;
         self.installed = Some(installed);
+        self.reinstall_tries = 0;
         HOOK_GATE.store(1, Ordering::Release);
         s.host.log(
             LogLevel::Info,
@@ -174,7 +257,7 @@ impl Registry {
             return;
         };
         let (total, unlocked) = (total as usize, unlocked as usize);
-        if installed.slot >= unlocked || unlocked > total || total > TABLE_CAPACITY {
+        if installed.slot >= total || unlocked > total || total > TABLE_CAPACITY {
             return;
         }
         if s.ptr(manager + TABLE + installed.slot * 8) != Some(installed.station) {
