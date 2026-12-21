@@ -64,15 +64,15 @@ fn track_duration(params: &CodecParameters) -> Option<f64> {
 
 /// Gain that brings a track's RMS to the target, capped so quiet tracks do
 /// not clip and loud ones are not crushed. `rms` is in the source domain;
-/// the target approximates -14 LUFS for stereo material.
+/// the target approximates -16 LUFS for stereo material.
 pub fn normalize_gain(rms: f64, peak: f32) -> f32 {
     if !(rms.is_finite() && rms > 0.0) || peak <= 0.0 {
         return 1.0;
     }
-    let mut gain = (0.18 / rms) as f32;
+    let mut gain = (0.15 / rms) as f32;
     gain = gain.clamp(0.5, 4.0);
-    if peak * gain > 0.98 {
-        gain = 0.98 / peak;
+    if peak * gain > 0.95 {
+        gain = 0.95 / peak;
     }
     gain
 }
@@ -301,10 +301,10 @@ impl Song {
 #[test]
 fn normalize_gain_levels_quiet_and_loud_tracks() {
     // Quiet sine (RMS ~0.07) is boosted; a loud track (RMS ~0.4) is cut.
-    assert!((normalize_gain(0.07, 0.1) - 2.57).abs() < 0.01);
+    assert!((normalize_gain(0.07, 0.1) - 2.14).abs() < 0.01);
     assert_eq!(normalize_gain(0.4, 0.9), 0.5); // floor clamp
     // Peak cap keeps a hot-but-quiet track from clipping.
-    assert!((normalize_gain(0.05, 0.95) - 0.98 / 0.95).abs() < 1e-6);
+    assert!((normalize_gain(0.05, 0.95) - 0.95 / 0.95).abs() < 1e-6);
     // Extreme inputs clamp; silence and garbage fall back to unity.
     assert_eq!(normalize_gain(0.001, 0.01), 4.0);
     assert_eq!(normalize_gain(0.0, 0.0), 1.0);
