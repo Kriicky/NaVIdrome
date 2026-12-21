@@ -17,6 +17,10 @@ pipeline are unchanged. The folder scanner is replaced by a server client
 into a local cache in their original format, and playback scrobbles back to
 the server.
 
+Note: Jellyfin and Plex have Minimal testing and may encounter issues with AUTH and or bugs.
+(see Issue #1) if you do have any problems please make a post on issues and ill try and fix
+it ASAP.
+
 ## Install
 
 1. Close the game. Find your mods folder in **PengVIn Launcher → Mods**.
