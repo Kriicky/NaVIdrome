@@ -74,6 +74,30 @@ impl State {
         )
     }
 
+    /// A stock (non-NaVIdrome) station is powered and tuned in, so the APU
+    /// tap is hearing the game's own songs. Used to learn the level of
+    /// GTA radio stations for normalization.
+    pub fn stock_station(self) -> bool {
+        let is_stock = |station: u32, on: bool| on && station != 0 && station != STATION_KEY;
+        match self {
+            Self::Car {
+                retuning: false,
+                station,
+                local_on,
+                car_on,
+                ..
+            } => is_stock(station, local_on || car_on),
+            Self::Personal {
+                local_on,
+                player_station,
+                ped_on,
+                ped_station,
+                retuning: false,
+            } => is_stock(player_station, local_on) || is_stock(ped_station, ped_on),
+            _ => false,
+        }
+    }
+
     pub fn gain(self) -> f32 {
         match self {
             Self::Speaker(percent) => f32::from(percent) / 100.0,

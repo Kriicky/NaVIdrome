@@ -17,6 +17,7 @@ use crate::{
 
 pub struct Settings {
     pub enabled: ConfigId,
+    pub dynamic_volume: ConfigId,
     pub notifications: ConfigId,
     pub shortcuts: ConfigId,
     pub normalize: ConfigId,
@@ -131,13 +132,25 @@ impl Settings {
             .register_bool(
                 "normalize",
                 "Normalize volume",
-                "Measure each track when it starts and level it against the others, \
-                 so a quiet recording and a loud one sit at the same volume.",
+                "Measure each track when it starts and level it to the GTA radio \
+                 stations' level (learned while a stock station plays), so a \
+                 quiet recording and a loud one sit at the same volume.",
                 true,
                 None,
                 0,
             )
             .ok_or("Could not register normalization setting")?;
+        let dynamic_volume = cfg
+            .register_bool(
+                "dynamic_volume",
+                "Dynamic volume",
+                "Dip the music slightly while characters are speaking or on the \
+                 phone, so dialogue stays clear.",
+                true,
+                None,
+                0,
+            )
+            .ok_or("Could not register dynamic volume setting")?;
         let continuous = cfg
             .register_bool(
                 "continuous_playback",
@@ -190,6 +203,7 @@ impl Settings {
             .ok_or("Could not register previous song")?;
         Ok(Self {
             enabled,
+            dynamic_volume,
             notifications,
             shortcuts,
             normalize,

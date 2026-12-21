@@ -62,14 +62,15 @@ fn track_duration(params: &CodecParameters) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.).then_some(seconds)
 }
 
-/// Gain that brings a track's RMS to the target, capped so quiet tracks do
+/// Gain that brings a track's RMS to `target`, capped so quiet tracks do
 /// not clip and loud ones are not crushed. `rms` is in the source domain;
-/// the target approximates -16 LUFS for stereo material.
-pub fn normalize_gain(rms: f64, peak: f32) -> f32 {
+/// the target is the learned level of the GTA radio stations (see
+/// `loudness`).
+pub fn normalize_gain(rms: f64, peak: f32, target: f32) -> f32 {
     if !(rms.is_finite() && rms > 0.0) || peak <= 0.0 {
         return 1.0;
     }
-    let mut gain = (0.15 / rms) as f32;
+    let mut gain = (target as f64 / rms) as f32;
     gain = gain.clamp(0.5, 4.0);
     if peak * gain > 0.95 {
         gain = 0.95 / peak;
@@ -120,7 +121,7 @@ fn decode_level(path: &Path) -> Option<(f64, f32)> {
 }
 
 impl Song {
-    pub fn open(path: &Path, normalize: bool) -> Result<Self, Error> {
+    pub fn open(path: &Path, normalize: bool, target: f32) -> Result<Self, Error> {
         let reader = probe(path)?.format;
         let track = reader
             .default_track()
@@ -151,7 +152,7 @@ impl Song {
         // `refill` above only buffered the first chunk; rewind it by
         // re-decoding from the start with the gain applied.
         if normalize && let Some((rms, peak)) = decode_level(path) {
-            song.transport.set_gain(normalize_gain(rms, peak));
+            song.transport.set_gain(normalize_gain(rms, peak, target));
             // The initial refill already buffered the opening chunk at unity
             // gain; rewind so the whole track re-decodes at the measured level.
             song.seek_back(0)?;
@@ -301,14 +302,16 @@ impl Song {
 #[test]
 fn normalize_gain_levels_quiet_and_loud_tracks() {
     // Quiet sine (RMS ~0.07) is boosted; a loud track (RMS ~0.4) is cut.
-    assert!((normalize_gain(0.07, 0.1) - 2.14).abs() < 0.01);
-    assert_eq!(normalize_gain(0.4, 0.9), 0.5); // floor clamp
+    assert!((normalize_gain(0.07, 0.1, 0.15) - 2.14).abs() < 0.01);
+    assert_eq!(normalize_gain(0.4, 0.9, 0.15), 0.5); // floor clamp
     // Peak cap keeps a hot-but-quiet track from clipping.
-    assert!((normalize_gain(0.05, 0.95) - 0.95 / 0.95).abs() < 1e-6);
+    assert!((normalize_gain(0.05, 0.95, 0.15) - 0.95 / 0.95).abs() < 1e-6);
+    // A learned target (louder GTA stations) boosts further.
+    assert!((normalize_gain(0.07, 0.1, 0.22) - 3.15).abs() < 0.01);
     // Extreme inputs clamp; silence and garbage fall back to unity.
-    assert_eq!(normalize_gain(0.001, 0.01), 4.0);
-    assert_eq!(normalize_gain(0.0, 0.0), 1.0);
-    assert_eq!(normalize_gain(f64::NAN, 0.5), 1.0);
+    assert_eq!(normalize_gain(0.001, 0.01, 0.15), 4.0);
+    assert_eq!(normalize_gain(0.0, 0.0, 0.15), 1.0);
+    assert_eq!(normalize_gain(f64::NAN, 0.5, 0.15), 1.0);
 }
 
 #[test]
@@ -330,7 +333,7 @@ fn duration_prefers_time_base_then_sample_rate() {
 #[ignore = "set RADIO_TEST_FILE to a local track for a full read-only decode"]
 fn local_file() {
     let path = std::env::var_os("RADIO_TEST_FILE").expect("set RADIO_TEST_FILE");
-    let mut song = Song::open(Path::new(&path), false).unwrap();
+    let mut song = Song::open(Path::new(&path), false, 0.15).unwrap();
     let mut samples = 0;
     let mut peak = 0.0f32;
     while song.refill().unwrap() {
@@ -352,7 +355,7 @@ fn local_file() {
 #[ignore = "set RADIO_TEST_FILE to an audio file longer than 10 seconds"]
 fn long_track_rewind() {
     let path = std::env::var_os("RADIO_TEST_FILE").expect("set RADIO_TEST_FILE");
-    let mut song = Song::open(Path::new(&path), false).unwrap();
+    let mut song = Song::open(Path::new(&path), false, 0.15).unwrap();
     song.change_speed(10.0, 0);
     for _ in 0..90 {
         assert!(song.refill().unwrap());

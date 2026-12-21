@@ -99,9 +99,16 @@ or the track's `thumb` (Plex).
 
 **Normalize volume** (Mod Menu, on by default) measures each cached track
 once when it starts and scales it toward a common loudness, so a quiet
-recording and a loud one sit at the same level. With normalization on,
-NaVIdrome follows the game's radio volume slider (radio × master) instead
-of having its own volume control.
+recording and a loud one sit at the same level. The target level is
+learned from the GTA radio stations themselves: while a stock station
+plays, the mod samples the game's own decoded audio and normalizes your
+tracks to match it (falling back to a fixed level until enough stock
+radio has been heard). With normalization on, NaVIdrome follows the
+game's radio volume slider (radio × master) instead of having its own
+volume control.
+
+**Dynamic volume** (Mod Menu, on by default) dips the music slightly
+while characters are speaking or on the phone, so dialogue stays clear.
 
 **Keep playing when tuned away** (Mod Menu, on by default) keeps advancing
 through the queue silently while another station is tuned in, so tuning

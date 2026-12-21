@@ -71,6 +71,7 @@ pub enum Event {
         speed: f64,
         /// The game's own radio volume (radio slider × master), 0..1.
         radio_volume: f32,
+        dynamic: bool,
         notifications: bool,
         continuous: bool,
         spatial: bool,
@@ -280,6 +281,7 @@ struct Player {
     continuous: bool,
     spatial: bool,
     normalize: bool,
+    dynamic: bool,
     source: Option<([f32; 3], [f32; 3], f32)>,
     retry: Option<Instant>,
 }
@@ -305,6 +307,7 @@ impl Player {
                 state,
                 speed,
                 radio_volume,
+                dynamic,
                 notifications,
                 continuous,
                 spatial,
@@ -315,6 +318,7 @@ impl Player {
                 self.continuous = continuous;
                 self.spatial = spatial;
                 self.normalize = normalize;
+                self.dynamic = dynamic;
                 self.source = source;
                 self.tick(time, state, radio_volume, notifications);
             }
@@ -350,7 +354,8 @@ impl Player {
         } else {
             1.0
         };
-        let gain = radio_volume.clamp(0.0, 1.0) * state.gain() * speed_gain * presence;
+        let duck = crate::loudness::duck_factor(self.dynamic);
+        let gain = radio_volume.clamp(0.0, 1.0) * state.gain() * speed_gain * presence * duck;
         if let Some((listener, source_pos, yaw)) = self.source {
             let audio = self.host.audio();
             audio.spatial_set_listener(listener[0], listener[1], listener[2], yaw);
@@ -438,10 +443,12 @@ impl Player {
             Ok(path) => path,
             Err(error) => return self.reject(&error),
         };
-        let song = match decode(|| Song::open(&path, self.normalize)) {
-            Ok(song) => song,
-            Err(error) => return self.reject(&error),
-        };
+        let song =
+            match decode(|| Song::open(&path, self.normalize, crate::loudness::reference_target()))
+            {
+                Ok(song) => song,
+                Err(error) => return self.reject(&error),
+            };
         let spatial = self.spatial && self.source.is_some();
         let handle = if spatial {
             None
@@ -601,6 +608,7 @@ pub fn run(
         continuous: true,
         spatial: false,
         normalize: true,
+        dynamic: true,
         source: None,
         retry: None,
     };

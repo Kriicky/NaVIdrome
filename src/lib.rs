@@ -13,6 +13,7 @@ mod http;
 mod jellyfin;
 mod json;
 mod library;
+mod loudness;
 mod md5;
 mod mix;
 mod navidrome;
@@ -51,6 +52,8 @@ struct Radio {
     selection: Selection,
     /// Set when the selection changes, to fetch the new source promptly.
     refresh: Refresh,
+    /// APU PCM tap handle, for stock-station level learning and ducking.
+    tap: Option<u64>,
 }
 
 impl Radio {
@@ -152,6 +155,13 @@ impl NativeMod for Radio {
         );
         let (events, rx) = mpsc::channel();
         let (stop_scan, stop) = mpsc::channel();
+        let tap = host.audio().register_apu_tap(loudness::tap, 0).or_else(|| {
+            host.log(
+                LogLevel::Warn,
+                "APU PCM tap unavailable; normalization uses the fallback level",
+            );
+            None
+        });
         let mut radio = Self {
             host,
             station: station::Station::new(host)?,
@@ -165,6 +175,7 @@ impl NativeMod for Radio {
             toml_source: config.source.clone(),
             selection: selection.clone(),
             refresh: refresh.clone(),
+            tap,
         };
         let tx = radio.events.clone();
         let (covers, requests) = mpsc::channel();
@@ -240,6 +251,7 @@ impl NativeMod for Radio {
             .lock()
             .map_or(1.0, |mut controls| controls.tick(shortcuts, time));
         let spatial = config.get_bool(settings.spatial);
+        loudness::set_measuring(state.stock_station());
         let _ = self.events.send(Event::Tick {
             time,
             state,
@@ -248,6 +260,7 @@ impl NativeMod for Radio {
             notifications: config.get_bool(settings.notifications),
             continuous: config.get_bool(settings.continuous),
             spatial,
+            dynamic: config.get_bool(settings.dynamic_volume),
             normalize: config.get_bool(settings.normalize),
             // Only pay for the position queries when spatial audio runs.
             source: spatial.then(|| self.receiver.listener_source()).flatten(),
@@ -259,6 +272,9 @@ impl NativeMod for Radio {
 // Join before returning so no thread retains a stale Host.
 impl Drop for Radio {
     fn drop(&mut self) {
+        if let Some(tap) = self.tap.take() {
+            let _ = self.host.audio().unregister_apu_tap(tap);
+        }
         let _ = self.stop_scan.send(());
         let _ = self.events.send(Event::Stop);
         for worker in self.workers.drain(..) {
