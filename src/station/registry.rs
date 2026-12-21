@@ -124,12 +124,15 @@ impl Registry {
                 self.mismatch_logged = false;
                 self.reinstall_tries = 0;
                 reinstalling = true;
-            } else if counts_ok {
-                // Counts are published but the slot or manager moved: the
-                // game may have reordered the table or rebuilt it without
-                // resetting counts. Re-adopt our entry if it is still in
-                // the table, otherwise re-install from scratch a few
-                // times before giving up and stopping for good.
+            } else {
+                // The slot or manager moved, or the counts drifted below
+                // what we published (the game may reorder the table or
+                // rebuild it without resetting counts). Re-adopt our
+                // entry if it is still in the table, otherwise re-install
+                // from scratch a few times before giving up. Published
+                // counts are kept as our own baseline: the game's counts
+                // may legitimately grow and shrink again, so adopting
+                // them would make a later shrink look like a mismatch.
                 let (Some(total), Some(unlocked)) =
                     (s.u32(manager + TOTAL), s.u32(manager + UNLOCKED))
                 else {
@@ -142,8 +145,6 @@ impl Registry {
                     if let Some(installed) = &mut self.installed {
                         installed.slot = found_slot;
                         installed.manager = manager;
-                        installed.total = total;
-                        installed.unlocked = unlocked;
                     }
                     s.host.log(
                         LogLevel::Info,
@@ -168,24 +169,24 @@ impl Registry {
                     );
                     self.installed = None;
                     reinstalling = true;
-                } else {
+                } else if counts_ok {
                     return Err("radio registry changed");
+                } else {
+                    // Below our published counts: the game may still be
+                    // rebuilding. Wait rather than stopping for good.
+                    if !self.mismatch_logged {
+                        self.mismatch_logged = true;
+                        s.host.log(
+                            LogLevel::Warn,
+                            &format!(
+                                "Radio registry mismatch (manager {manager_ok}, slot {slot_ok}, \
+                                 published counts {counts_ok}; total {total}, unlocked \
+                                 {unlocked}); retrying",
+                            ),
+                        );
+                    }
+                    return Ok(false);
                 }
-            } else {
-                if !self.mismatch_logged {
-                    self.mismatch_logged = true;
-                    s.host.log(
-                        LogLevel::Warn,
-                        &format!(
-                            "Radio registry mismatch (manager {manager_ok}, slot {slot_ok}, \
-                             published counts {counts_ok}; total {:?}, unlocked {:?}); \
-                             retrying",
-                            s.u32(manager + TOTAL),
-                            s.u32(manager + UNLOCKED),
-                        ),
-                    );
-                }
-                return Ok(false);
             }
         }
 

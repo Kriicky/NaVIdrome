@@ -708,5 +708,38 @@ fn radio_smoke() {
     assert_eq!(&restored[0x40 + 141 * 8..0x40 + 142 * 8], &[0; 8]);
     assert_eq!(LOCKED.load(SeqCst), 0);
     assert_eq!(LOCK_ERRORS.load(SeqCst), 0);
+
+    // Counts that grow past our published ones and then shrink back
+    // again must not look like a mismatch (the live bug): re-adopt
+    // keeps our published baseline instead of adopting the game's.
+    put(MANAGER, &original);
+    *SCENARIO.lock().unwrap() = Off;
+    assert!(unsafe { entry(&host, &mut cb) });
+    unsafe { cb.tick.unwrap()(cb.user, 0, 0.02, true) };
+    let ours = snapshot()[0x40 + 22 * 8..0x40 + 23 * 8].to_vec();
+    ptr(MANAGER + 0x40 + 22 * 8, NEW + 0x300);
+    ptr(MANAGER + 0x40 + 23 * 8, u64::from_le_bytes(ours.clone().try_into().unwrap()) as usize);
+    num(MANAGER + 0x840, 143);
+    num(MANAGER + 0x964, 24);
+    unsafe { cb.tick.unwrap()(cb.user, 1, 0.02, true) };
+    // Counts shrink back to our published 142/23 and our slot moves again.
+    num(MANAGER + 0x840, 142);
+    num(MANAGER + 0x964, 23);
+    ptr(MANAGER + 0x40 + 22 * 8, u64::from_le_bytes(ours.clone().try_into().unwrap()) as usize);
+    ptr(MANAGER + 0x40 + 23 * 8, NEW + 0x400);
+    unsafe { cb.tick.unwrap()(cb.user, 2, 0.02, true) };
+    let moved_back = snapshot();
+    assert_eq!(&moved_back[0x40 + 22 * 8..0x40 + 23 * 8], &ours);
+    assert_eq!(&moved_back[0x840..0x844], &142u32.to_le_bytes());
+    assert_eq!(&moved_back[0x964..], &23u32.to_le_bytes());
+    assert!(
+        log.entries()
+            .iter()
+            .filter(|(_, line)| line.contains("re-adopted"))
+            .count()
+            >= 2
+    );
+    unsafe { cb.shutdown.unwrap()(cb.user) };
+    assert_eq!(&snapshot()[0x840..0x844], &141u32.to_le_bytes());
     put(MANAGER, &original);
 }
