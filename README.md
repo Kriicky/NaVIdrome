@@ -6,16 +6,21 @@
 
 NaVIdrome adds a radio station fed by a [Navidrome](https://www.navidrome.org),
 [Jellyfin](https://jellyfin.org) or [Plex](https://www.plex.tv) server
-instead of a local folder. This Linux x86-64 preview targets GTA VI
-1.0.2.1 and PengVIn mod ABI 1.4. It needs no separate VISE install or external
-audio player, and talks plain HTTP — ideal for a server on Tailscale.
+instead of a local folder. This Linux x86-64 build targets GTA VI
+1.0.2.1 and PengVIn mod ABI 1.4 (currently `0.3.1-dev.1`). It needs no
+separate VISE install or external audio player, and talks plain HTTP —
+ideal for a server on Tailscale.
 
 It is a fork of [pengvin-custom-radio](https://github.com/Atitla/pengvin-custom-radio):
 the station registration, wheel, receiver detection and Symphonia decode
-pipeline are unchanged. The folder scanner is replaced by a server client
-(Subsonic for Navidrome, JSON for Jellyfin and Plex), tracks are downloaded
-into a local cache in their original format, and playback scrobbles back to
-the server.
+pipeline are the starting point, adapted from PengVIn's spotify-radio
+example. The folder scanner is replaced by a server client (Subsonic for
+Navidrome, JSON for Jellyfin and Plex), tracks are downloaded into a local
+cache in their original format, and playback scrobbles back to the server.
+Later work — the append-at-unlocked station install, learned normalization
+targets, dynamic volume and spatial playback — builds on
+[ytmusic-radio](https://git.gtahub.st/pengvin-community/pengvin-community-mods/src/branch/main/ytmusic-radio)
+and [desktop-radio](https://github.com/Moosky73/desktop-radio).
 
 Note: Jellyfin and Plex have Minimal testing and may encounter issues with AUTH and or bugs.
 (see Issue #1) if you do have any problems please make a post on issues and ill try and fix
@@ -57,12 +62,12 @@ falls back to direct HTTP (e.g. in the mock-host smoke test).
 Pick the queue in **PengVIn → Mods → NaVIdrome → Playlist**: every playlist
 on the server (by name, resolved on each poll) plus Starred, Random and
 All, or "From navidrome.toml" to use the file verbatim. Changing it takes
-effect on the next poll (up to `poll_secs`, default 60s), the choice is
+wakes the poll, so the new queue loads right away; the choice is
 remembered between sessions, and newly created playlists appear after a
 restart. The `source` in `navidrome.toml` sets the initial pick. The queue
-is re-fetched every `poll_secs`, so playlist edits sync without a restart;
-the Mod Menu's **Refresh playlist now** button refetches immediately instead
-of waiting out the poll.
+is re-fetched every `poll_secs` (default 60s), so playlist edits sync
+without a restart; the Mod Menu's **Refresh playlist now** button refetches
+immediately instead of waiting out the poll.
 
 | Source | Meaning |
 | --- | --- |
@@ -71,7 +76,7 @@ of waiting out the poll.
 | `starred` | Starred songs (Navidrome), favorites (Jellyfin), loved (Plex) |
 | `random` | Shuffled random songs; reshuffles every 20 polls |
 | `genre:<name>` | Songs by genre |
-| `all` | Whole music library (album by album on Navidrome, max 200 albums) |
+| `all` | Whole music library (album by album on Navidrome, max 200 albums; max 5000 tracks on Jellyfin/Plex) |
 
 Playlists play shuffled by default (`shuffle = true` in `navidrome.toml`); other sources play in server order. All sources loop. Next/previous skip in either
 direction, and bad or unreachable tracks are skipped and retried on the
@@ -122,16 +127,18 @@ source position is available.
 
 ## Controls
 
-Same as the reference mod:
+The keyboard shortcuts come from the reference mod; the controller binding
+follows [desktop-radio](https://github.com/Moosky73/desktop-radio):
 
 - **Ctrl + Left / Right** for previous / next song.
-- On Xbox, hold **D-pad Left** first, then tap **X** for previous or **B**
-  for next. Hold **D-pad Left** and squeeze **RT** to fast-forward or **LT**
-  to rewind.
+- On Xbox, hold **D-pad Left** and tap **X** for previous or **B** for next
+  (pressing both together in a single poll works too). Hold **D-pad Left**
+  and squeeze **RT** to fast-forward or **LT** to rewind.
 - Under **Pause → Settings → PengVIn → Mods**, toggle D-pad shortcuts,
-  gameplay notifications and playback, and use **Refresh playlist
-  now** to refetch the queue immediately. There is no volume slider:
-  normalized tracks follow the game's own radio volume.
+  gameplay notifications, normalization, dynamic volume, keep-playing-when-
+  tuned-away and spatial audio, and use **Refresh playlist now** to refetch
+  the queue immediately. There is no volume slider: normalized tracks
+  follow the game's own radio volume.
 
 ## Build from source
 
@@ -153,13 +160,33 @@ The installer archive is written to `../navidrome-linux-x86_64.zip`.
 
 ## Credits
 
-Forked from [Atitla/pengvin-custom-radio](https://github.com/Atitla/pengvin-custom-radio),
-which was inspired by the
-[original GTA6 Custom Radio project](https://github.com/kunaiss/GTA-6-Custom-Radio-Station).
-The Rust mod is licensed under GPL-3.0-or-later. The mod uses PengVIn's
-Rust SDK, Symphonia, Rubato and image, and the Subsonic API implemented by
-Navidrome, the Jellyfin and Plex APIs. The ZIP includes dependency notices
-and the GPL text in licenses/pengvin-mod/. It contains no game files or
-music.
+NaVIdrome stands on work by the following people and projects:
+
+- **[Atitla](https://github.com/Atitla)** — author of
+  [pengvin-custom-radio](https://github.com/Atitla/pengvin-custom-radio),
+  the PengVIn fork this mod started from.
+- **[kunaiss](https://github.com/kunaiss)** — author of the
+  [original GTA6 Custom Radio project](https://github.com/kunaiss/GTA-6-Custom-Radio-Station),
+  which inspired Atitla's fork.
+- **The PengVIn project** — the Rust mod SDK and its spotify-radio
+  example (`mods/spotify-radio`), whose station registration, wheel,
+  label and receiver-detection code NaVIdrome's `src/station/` is adapted
+  from.
+- **[pengvin-community](https://git.gtahub.st/pengvin-community/pengvin-community-mods)**
+  — the ytmusic-radio mod, the model for the append-at-unlocked station
+  registry and the game's own volume sliders.
+- **[Moosky73](https://github.com/Moosky73)** — author of
+  [desktop-radio](https://github.com/Moosky73/desktop-radio), the reference
+  for the controller binding and the loudness-matching approach.
+- **Crates:** Symphonia for decoding, Rubato for sample-rate conversion,
+  image for cover art, and libc — with no other dependencies (the MD5,
+  HTTP and JSON handling are hand-rolled).
+- **Servers:** the [Subsonic API](https://www.subsonic.org/pages/api) as
+  implemented by [Navidrome](https://www.navidrome.org), plus the
+  [Jellyfin](https://jellyfin.org) and [Plex](https://www.plex.tv) APIs.
+
+The Rust mod is licensed under GPL-3.0-or-later. The ZIP includes
+dependency notices and the GPL text in `licenses/pengvin-mod/`. It contains
+no game files or music.
 
 Portwatch id: portwatch-verify-jk7vp94nyywu
