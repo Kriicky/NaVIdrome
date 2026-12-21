@@ -179,8 +179,13 @@ class MockServer(BaseHTTPRequestHandler):
             )
 
         # --- Jellyfin (JSON) ---
+        # Jellyfin 12 reads client identity only from the standard
+        # Authorization header; reject anything else, like the real thing.
         elif path == "/System/Info":
-            self._send_json({"ServerName": "Mock Jellyfin", "Version": "10.9.0"})
+            if not self.headers.get("Authorization", "").startswith("MediaBrowser"):
+                self.send_error(401)
+            else:
+                self._send_json({"ServerName": "Mock Jellyfin", "Version": "12.0.0"})
         elif path == "/Users":
             self._send_json({"Items": [{"Id": "user-1", "Name": "smoke"}]})
         elif path == "/Playlists":
@@ -270,8 +275,11 @@ class MockServer(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         self._drain_body()
         if parsed.path == "/Users/AuthenticateByName":
-            self._send_json({"AccessToken": "jf-token",
-                             "User": {"Id": "user-1", "Name": "smoke"}})
+            if not self.headers.get("Authorization", "").startswith("MediaBrowser"):
+                self._send_empty(401)
+            else:
+                self._send_json({"AccessToken": "jf-token",
+                                 "User": {"Id": "user-1", "Name": "smoke"}})
         elif parsed.path in ("/Sessions/Playing", "/Sessions/Playing/Progress",
                              "/Sessions/Playing/Stopped"):
             self._record("jellyfin")

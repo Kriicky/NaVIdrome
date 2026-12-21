@@ -5,7 +5,11 @@
 //! `<playlist>` elements), and the rest of the mod never sees the difference.
 //!
 //! Auth: `username` + `password` via `POST /Users/AuthenticateByName`, or an
-//! API key in `token` (sent as `X-Emby-Token`). Audio is fetched with
+//! API key in `token`. The client identity (and token, once known) rides in
+//! the standard `Authorization: MediaBrowser …` header: Jellyfin 12
+//! disables the legacy `X-Emby-*` headers by default, and the new form is
+//! accepted by 10.11.11+ too. Both are sent, for older servers. Audio is
+//! fetched with
 //! `/Items/{id}/Download`, the original file. Scrobbling reports
 //! `POST /Sessions/Playing` on start and `POST /Sessions/Playing/Progress`
 //! at the usual 50% / 4-minute threshold.
@@ -69,12 +73,7 @@ impl Client {
             );
             let response = self.post_json(
                 &format!("{}/Users/AuthenticateByName", self.config.server),
-                &[(
-                    "X-Emby-Authorization".into(),
-                    "MediaBrowser Client=\"NaVIdrome\", Device=\"PengVIn\", \
-                         DeviceId=\"navidrome-pengvin\", Version=\"0.1.0\""
-                        .to_owned(),
-                )],
+                &identity_headers(None),
                 &body,
             )?;
             let access = response
@@ -98,15 +97,11 @@ impl Client {
 
     fn auth_headers(&self) -> Result<Vec<(String, String)>, String> {
         let (token, _) = self.ensure_session()?;
-        Ok(vec![("X-Emby-Token".into(), token)])
+        Ok(identity_headers(Some(&token)))
     }
 
     fn get_json_with_token(&self, url: &str, token: &str) -> Result<Value, String> {
-        let response = http::get_with(
-            url,
-            &[("X-Emby-Token".into(), token.to_owned())],
-            REQUEST_TIMEOUT,
-        )?;
+        let response = http::get_with(url, &identity_headers(Some(token)), REQUEST_TIMEOUT)?;
         if response.status != 200 {
             return Err(format!("GET {url}: HTTP {}", response.status));
         }
@@ -137,7 +132,13 @@ impl Client {
         all.push(("Content-Type".into(), "application/json".into()));
         let response = http::send("POST", url, &all, Some(body.as_bytes()), REQUEST_TIMEOUT)?;
         if !(200..300).contains(&response.status) {
-            return Err(format!("POST {url}: HTTP {}", response.status));
+            let snippet = String::from_utf8_lossy(&response.body);
+            let snippet = snippet.chars().take(200).collect::<String>();
+            return Err(format!(
+                "POST {url}: HTTP {}: {}",
+                response.status,
+                snippet.trim()
+            ));
         }
         if response.body.is_empty() {
             return Ok(Value::Null);
@@ -384,6 +385,24 @@ impl Client {
     }
 }
 
+/// Client identity as a `MediaBrowser` authorization value, with `Token`
+/// appended when one is known. Sent as both the standard `Authorization`
+/// header (required since Jellyfin 12) and the legacy `X-Emby-Authorization`.
+fn identity_headers(token: Option<&str>) -> Vec<(String, String)> {
+    let mut value = format!(
+        "MediaBrowser Client=\"NaVIdrome\", Device=\"PengVIn\", \
+         DeviceId=\"navidrome-pengvin\", Version=\"{}\"",
+        env!("CARGO_PKG_VERSION")
+    );
+    if let Some(token) = token {
+        value.push_str(&format!(", Token=\"{token}\""));
+    }
+    vec![
+        ("Authorization".into(), value.clone()),
+        ("X-Emby-Authorization".into(), value),
+    ]
+}
+
 /// Translate Jellyfin `BaseItemDto`s into `<child>` XML the shared parser
 /// understands. Pure, so it is unit-tested without a server.
 pub fn items_to_xml(items: &[Value]) -> String {
@@ -490,6 +509,21 @@ mod tests {
         assert_eq!(tracks[0].suffix, "flac");
         assert_eq!(tracks[0].cover_art.as_deref(), Some("cover-1"));
         assert_eq!(tracks[1].cover_art.as_deref(), Some("jf-2"));
+    }
+
+    #[test]
+    fn identity_headers_carry_client_and_optional_token() {
+        let login = identity_headers(None);
+        assert_eq!(login.len(), 2);
+        assert_eq!(login[0].0, "Authorization");
+        assert_eq!(login[1].0, "X-Emby-Authorization");
+        assert!(login[0].1.starts_with("MediaBrowser Client=\"NaVIdrome\""));
+        assert!(login[0].1.contains("Device=\"PengVIn\""));
+        assert!(login[0].1.contains("DeviceId=\"navidrome-pengvin\""));
+        assert!(!login[0].1.contains("Token="));
+        let authed = identity_headers(Some("abc123"));
+        assert!(authed[0].1.ends_with(", Token=\"abc123\""));
+        assert_eq!(authed[0].1, authed[1].1);
     }
 
     #[test]
