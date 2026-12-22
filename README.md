@@ -7,7 +7,7 @@
 NaVIdrome adds a radio station fed by a [Navidrome](https://www.navidrome.org),
 [Jellyfin](https://jellyfin.org) or [Plex](https://www.plex.tv) server
 instead of a local folder. This Linux x86-64 build targets GTA VI
-1.0.2.1 and PengVIn mod ABI 1.4 (currently `0.3.1-dev.1`). It needs no
+1.0.2.1 and PengVIn mod ABI 1.4 (currently `0.3.1`). It needs no
 separate VISE install or external audio player, and talks plain HTTP —
 ideal for a server on Tailscale.
 
