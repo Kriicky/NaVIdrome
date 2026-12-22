@@ -3,7 +3,7 @@
 All notable changes to NaVIdrome are documented here. Dev builds are
 pre-releases on the way to the next main release.
 
-## [0.3.1-dev.1] — Dev build
+## [0.3.1]
 
 ### Changed
 
