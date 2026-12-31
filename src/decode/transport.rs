@@ -18,6 +18,18 @@ pub(super) struct Transport {
     gain: f32,
 }
 
+/// Soft-clip a normalized sample: identity below 0.90, then an exponential
+/// knee approaching 0.98, so lone transients boosted past the ceiling
+/// compress instead of clipping. The slope is continuous at the knee.
+fn soft_clip(x: f32) -> f32 {
+    if x.abs() <= 0.90 {
+        x
+    } else {
+        let excess = x.abs() - 0.90;
+        (0.90 + 0.08 * (1.0 - (-excess / 0.08).exp())) * x.signum()
+    }
+}
+
 impl Transport {
     pub(super) fn new() -> Self {
         Self {
@@ -84,7 +96,7 @@ impl Transport {
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|[l, r]| [l * self.gain, r * self.gain]),
+                    .map(|[l, r]| [soft_clip(l * self.gain), soft_clip(r * self.gain)]),
             );
         }
         // Keep recent audio for instant direction changes, even with a full host queue.
@@ -180,7 +192,22 @@ mod tests {
         audio.append(&[0.25, -0.5, 0.1, 0.2]);
         audio.change_speed(1.0, 0);
         assert!(audio.render());
-        assert_eq!(&audio.samples()[..4], &[0.5, -1.0, 0.2, 0.4]);
+        // -0.5 * 2 = -1.0 passes through the soft clip (below -0.90).
+        assert!((audio.samples()[0] - 0.5).abs() < 1e-6);
+        assert!((audio.samples()[1] + 0.9571).abs() < 1e-4);
+        assert_eq!(&audio.samples()[2..], &[0.2, 0.4]);
+    }
+
+    #[test]
+    fn soft_clip_is_identity_below_the_knee_and_bounded_above_it() {
+        assert_eq!(soft_clip(0.9), 0.9);
+        assert_eq!(soft_clip(-0.5), -0.5);
+        assert!(soft_clip(1.25) > 0.9 && soft_clip(1.25) < 0.98);
+        assert!(soft_clip(1_000.0) < 0.98);
+        assert!(soft_clip(-1_000.0) > -0.98);
+        // Slope continuity at the knee: just above it the curve barely
+        // moves from 0.90.
+        assert!((soft_clip(0.901) - 0.901).abs() < 0.001);
     }
 
     #[test]

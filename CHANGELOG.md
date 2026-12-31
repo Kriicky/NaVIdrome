@@ -3,6 +3,50 @@
 All notable changes to NaVIdrome are documented here. Dev builds are
 pre-releases on the way to the next main release.
 
+## [0.3.2-dev.1] — Dev build
+
+### Changed
+
+- **Normalization measures gated RMS.** Each track is now measured in
+  100 ms windows, dropping quiet intros and verses (absolute and
+  relative gates) instead of letting them dilute the level, and the
+  boost range is widened to 6×. A soft clip in the transport takes over
+  above 0.90, so a lone transient no longer drags the whole track down.
+- **The learned normalization target pools energy** over heard stock
+  stations (decaying with a 30 s half-life) instead of averaging
+  per-buffer RMS values, which over-weighted short quiet buffers and
+  depended on Opus packet size. The pool floor is raised to RMS 0.04 so
+  engine rumble and room tone do not drag the target down over a long
+  session.
+- **Spatial voices lowpass with distance.** The host's spatial filter
+  is now driven from the listener–source distance (16 kHz at the 2 m
+  reference, down to ~1.2 kHz at the 40 m cutoff), so distant cars and
+  speakers sound muffled like air absorption instead of just quieter.
+- **Level diagnostics in the mod log.** Each track logs the
+  normalization target and gain it was measured with, and a `level:`
+  line every 30 s reports the target, duck factor, raw game-audio
+  level and applied gain.
+
+### Fixed
+
+- **Stepping out of a vehicle with the engine still running keeps the
+  radio on.** The unseated receiver now reports the last car as a
+  powered `UnseatedCar` state instead of dropping to the personal
+  receiver, so playback no longer pauses (or goes silent under
+  continuous playback) when you get out. Spatial sourcing follows the
+  same rule and no longer forgets the car on a transient native query
+  failure.
+- **The first track of a session no longer locks into flat stereo.**
+  The pump loop used to start playback before the first script tick
+  reported spatial/source state; the first start now waits briefly for
+  it (falling back to flat after a second), and logs when spatial is
+  enabled but no source position is available.
+- **Dynamic volume no longer sits ducked all session.** The duck
+  threshold was 0.075, below the 0.09–0.15 level of ordinary gameplay
+  ambience and engine audio, so the music spent 90%+ of a session at
+  0.55×. It is now 0.15, in dialogue/phone territory, so ducking
+  engages when someone is actually talking.
+
 ## [0.3.1]
 
 ### Changed

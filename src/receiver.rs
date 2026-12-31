@@ -64,13 +64,22 @@ pub enum State {
         local_on: bool,
         car_on: bool,
     },
+    /// On foot next to the last vehicle, whose radio is still powered.
+    /// The car keeps playing (and keeps sourcing spatial audio) until
+    /// its power or station changes, instead of dropping to the
+    /// personal receiver the moment the player steps out.
+    UnseatedCar {
+        powered: bool,
+        station: u32,
+        retuning: bool,
+    },
 }
 
 impl State {
     pub fn can_show_wheel(self) -> bool {
         matches!(
             self,
-            Self::Car { .. } | Self::Personal { .. } | Self::Speaker(_)
+            Self::Car { .. } | Self::Personal { .. } | Self::UnseatedCar { .. } | Self::Speaker(_)
         )
     }
 
@@ -94,6 +103,11 @@ impl State {
                 ped_station,
                 retuning: false,
             } => is_stock(player_station, local_on) || is_stock(ped_station, ped_on),
+            Self::UnseatedCar {
+                powered,
+                station,
+                retuning: false,
+            } => is_stock(station, powered),
             _ => false,
         }
     }
@@ -130,6 +144,11 @@ impl State {
                     || (ped_on && ped_station == STATION_KEY)
             }
             Self::Speaker(1..) => true,
+            Self::UnseatedCar {
+                powered,
+                station,
+                retuning: false,
+            } => powered && station == STATION_KEY,
             _ => false,
         }
     }
@@ -268,17 +287,27 @@ impl Receiver {
             } else {
                 listener
             }
-        } else if let Some(vehicle) = self.last_vehicle.lock().ok().and_then(|last| *last)
-            && self.powered(vehicle) == Some(true)
-            && self.station_of(vehicle) == Some(STATION_KEY)
-        {
-            // Still attached to the car after stepping out: fade as the
-            // player walks away instead of snapping to their own position.
-            self.position(vehicle).unwrap_or(listener)
-        } else {
-            if let Ok(mut last) = self.last_vehicle.lock() {
-                *last = None;
+        } else if let Some(vehicle) = self.last_vehicle.lock().ok().and_then(|last| *last) {
+            let (powered, station) = (self.powered(vehicle), self.station_of(vehicle));
+            if powered == Some(true) && station == Some(STATION_KEY) {
+                // Still attached to the car after stepping out: fade as
+                // the player walks away instead of snapping to their own
+                // position.
+                self.position(vehicle).unwrap_or(listener)
+            } else {
+                // Only forget the car once a native definitively reports
+                // it off or retuned; a transient query failure must not
+                // drop the handle (and the fade) for a tick.
+                if (powered == Some(false) || station.is_some_and(|s| s != STATION_KEY))
+                    && let Ok(mut last) = self.last_vehicle.lock()
+                {
+                    *last = None;
+                }
+                self.speaker_scan(ped)
+                    .map(|(pos, _)| pos)
+                    .unwrap_or(listener)
             }
+        } else {
             self.speaker_scan(ped)
                 .map(|(pos, _)| pos)
                 .unwrap_or(listener)
@@ -333,6 +362,18 @@ impl Receiver {
         if retuning || personal.selected() {
             return Ok(personal);
         }
+        // Still attached to the car stepped out of: keep its radio
+        // selected (and spatial-sourced) while it stays powered.
+        if let Some(vehicle) = self.last_vehicle.lock().ok().and_then(|last| *last)
+            && self.powered(vehicle) == Some(true)
+            && let Some(station) = self.station_of(vehicle)
+        {
+            return Ok(State::UnseatedCar {
+                powered: true,
+                station,
+                retuning: false,
+            });
+        }
         Ok(self.speaker_level(ped).map_or(personal, State::Speaker))
     }
 
@@ -341,6 +382,11 @@ impl Receiver {
         let vehicle = unsafe { self.api.call::<2>(self.vehicle, &[lo, hi, 0]) }.ok_or("vehicle")?;
         if vehicle == [0; 2] {
             return Err("empty seated vehicle");
+        }
+        // Remember the car even when spatial audio is off, so enabling
+        // it later (or stepping out) still knows where the radio is.
+        if let Ok(mut last) = self.last_vehicle.lock() {
+            *last = Some(vehicle);
         }
         let car_on = self.powered(vehicle).ok_or("car power")?;
         let index = self.scalar(self.index, "index")?;
@@ -447,6 +493,24 @@ mod tests {
             .selected()
         });
         assert_eq!(states, [false, false, false]);
+    }
+
+    #[test]
+    fn unseated_car_stays_selected_while_powered() {
+        let state = |powered, station, retuning| State::UnseatedCar {
+            powered,
+            station,
+            retuning,
+        };
+        assert!(state(true, STATION_KEY, false).selected());
+        assert!(!state(false, STATION_KEY, false).selected());
+        assert!(!state(true, 123, false).selected());
+        assert!(!state(true, STATION_KEY, true).selected());
+        assert!(state(true, STATION_KEY, false).can_show_wheel());
+        // A powered stock station on foot still feeds normalization.
+        assert!(state(true, 123, false).stock_station());
+        assert!(!state(true, STATION_KEY, false).stock_station());
+        assert!(!state(false, 123, false).stock_station());
     }
 
     #[test]

@@ -43,6 +43,10 @@ fn radio_smoke() {
     static PAUSED: AtomicUsize = AtomicUsize::new(0);
     static CLOSED: AtomicUsize = AtomicUsize::new(0);
     static TITLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static SPATIAL_ON: AtomicBool = AtomicBool::new(false);
+    static SPATIAL_PLAYS: AtomicUsize = AtomicUsize::new(0);
+    static SPATIAL_PLAY_GAIN: AtomicUsize = AtomicUsize::new(0);
+    static SPATIAL_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     // wheel mock functions inserted by smoke.py
     // WHEEL_MOCK
     static PREVIOUS: Mutex<Option<(actions::ActionFn, usize)>> = Mutex::new(None);
@@ -147,6 +151,10 @@ fn radio_smoke() {
                     0x4d4f4446
                 }
             }
+            14 if n == 2 && unsafe { std::slice::from_raw_parts(args, 2) } == [8, 77] => {
+                0x4d4f4446
+            }
+            18 if n == 2 => 0, // heading 0.0 degrees
             15 | 16 if n == 2 && unsafe { std::slice::from_raw_parts(args, 2) } == [3, 99] => {
                 (state != DespawnedSpeaker) as u64
             }
@@ -162,7 +170,12 @@ fn radio_smoke() {
                 x.to_bits() as u64
             }
             10 if n == 3 && unsafe { std::slice::from_raw_parts(args, 3) } == [8, 77, 0] => {
-                (!matches!(state, Off | OffWithIndex)) as u64
+                // Car radio powered exactly in the car/on-foot scenarios:
+                // stepping out leaves it on, other receivers take over.
+                matches!(
+                    state,
+                    Car | CarRetuning | Stock | OnFoot | WrongKey | GamePaused
+                ) as u64
             }
             _ => return false,
         };
@@ -233,7 +246,8 @@ fn radio_smoke() {
                 return NOTIFICATIONS_ID;
             }
             Some("dpad_shortcuts") => SHORTCUTS.store(default as usize, SeqCst),
-            // Keep the legacy assertions: continuous and spatial off here.
+            // Keep the legacy assertions: continuous off; spatial off
+            // until the spatial phase flips SPATIAL_ON.
             Some("continuous_playback") => return 4,
             Some("spatial_audio") => return 5,
             Some("normalize") => return 6,
@@ -258,8 +272,8 @@ fn radio_smoke() {
     extern "C" fn enabled(_: usize, id: u32) -> bool {
         match id {
             NOTIFICATIONS_ID => NOTIFICATIONS.load(SeqCst),
-            // Continuous and spatial are off in the smoke host.
-            4 | 5 => false,
+            4 => false, // continuous off in the smoke host
+            5 => SPATIAL_ON.load(SeqCst),
             _ => true,
         }
     }
@@ -313,6 +327,45 @@ fn radio_smoke() {
     unsafe extern "C" fn close(_: usize, _: u32) {
         CLOSED.fetch_add(1, SeqCst);
     }
+    unsafe extern "C" fn spatial_listener(_: usize, _: f32, _: f32, _: f32, _: f32) {}
+    unsafe extern "C" fn spatial_play(
+        _: usize,
+        _: *const f32,
+        count: usize,
+        rate: u32,
+        channels: u16,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        _: f32,
+        volume: f32,
+    ) -> u32 {
+        if rate == 48_000 && channels == 2 && count >= 48_000 && count % 2 == 0 {
+            SPATIAL_PLAYS.fetch_add(1, SeqCst);
+            SPATIAL_PLAY_GAIN.store((100.0 * volume).round() as usize, SeqCst);
+            *SPATIAL_UNTIL.lock().unwrap() =
+                Some(std::time::Instant::now() + Duration::from_millis(100));
+        }
+        SPATIAL_PLAYS.load(SeqCst) as u32
+    }
+    unsafe extern "C" fn spatial_move(_: usize, _: u32, _: f32, _: f32, _: f32) -> bool {
+        true
+    }
+    unsafe extern "C" fn spatial_volume(_: usize, _: u32, value: f32) -> bool {
+        SPATIAL_PLAY_GAIN.store((100.0 * value).round() as usize, SeqCst);
+        true
+    }
+    unsafe extern "C" fn spatial_stop(_: usize, _: u32) -> bool {
+        *SPATIAL_UNTIL.lock().unwrap() = None;
+        true
+    }
+    extern "C" fn spatial_playing(_: usize, _: u32) -> bool {
+        SPATIAL_UNTIL
+            .lock()
+            .unwrap()
+            .is_some_and(|t| std::time::Instant::now() < t)
+    }
     unsafe extern "C" fn toast(_: usize, text: Utf8, _: u32) {
         TITLES
             .lock()
@@ -346,6 +399,12 @@ fn radio_smoke() {
     host.audio.stream_set_paused = pause;
     host.audio.stream_flush = flush;
     host.audio.stream_close = close;
+    host.audio.spatial_set_listener = spatial_listener;
+    host.audio.spatial_play_at = spatial_play;
+    host.audio.spatial_move_voice = spatial_move;
+    host.audio.spatial_set_volume = spatial_volume;
+    host.audio.spatial_stop_voice = spatial_stop;
+    host.audio.spatial_is_playing = spatial_playing;
     host.toast = toast;
     let mut cb = ModCallbacks::default();
     let lib = unsafe { dlopen(c"./libnavidrome.so".as_ptr(), 2) };
@@ -501,7 +560,6 @@ fn radio_smoke() {
         for state in [
             Off,
             Stock,
-            OnFoot,
             NoReceiver,
             CarRetuning,
             OffWithIndex,
@@ -528,10 +586,14 @@ fn radio_smoke() {
             ..Default::default()
         };
         unsafe { SPEAKER.lock().unwrap().unwrap()(0, &mut regs) };
+        // Stepping out of the car with the radio still powered keeps
+        // playback going instead of pausing on the personal receiver.
+        tick(OnFoot, 4);
+        assert_eq!(PAUSED.load(SeqCst), 0);
         // Headphones, phone, and a nearby stereo all share playback and art.
         for state in [Headphones, Phone, Speaker] {
             tick(OnFoot, 4);
-            assert_eq!(PAUSED.load(SeqCst), 1);
+            assert_eq!(PAUSED.load(SeqCst), 0);
             LOGO.store(0, SeqCst);
             draw(&cb);
             // Either the MOD logo or fetched cover art is drawn on the tile.
@@ -625,6 +687,24 @@ fn radio_smoke() {
         assert!(LOGO.load(SeqCst) > 30);
         assert_eq!(SAMPLES.load(SeqCst), after);
         assert!(TRACK_TITLE.lock().unwrap().is_none());
+
+        // Spatial: the next track starts through the 3D mixer, and
+        // stepping out of the car with the radio on keeps it playing
+        // (the regression this phase guards).
+        SPATIAL_ON.store(true, SeqCst);
+        std::fs::write("playlist-state", "full").unwrap();
+        tick(Car, 130);
+        assert!(SPATIAL_PLAYS.load(SeqCst) > 0, "{:?}", log.entries());
+        assert_eq!(SPATIAL_PLAY_GAIN.load(SeqCst), 60);
+        // PAUSED tracks the flat stream, which spatial mode has none
+        // of: chunk submission is the liveness signal instead.
+        let plays_before = SPATIAL_PLAYS.load(SeqCst);
+        tick(OnFoot, 10);
+        assert!(SPATIAL_PLAYS.load(SeqCst) > plays_before);
+        let plays_before_off = SPATIAL_PLAYS.load(SeqCst);
+        tick(Off, 30); // Past TICK_TIMEOUT: playback pauses.
+        assert_eq!(SPATIAL_PLAYS.load(SeqCst), plays_before_off);
+        SPATIAL_ON.store(false, SeqCst);
     });
     unsafe {
         (cb.shutdown.unwrap())(cb.user);

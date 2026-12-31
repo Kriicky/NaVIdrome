@@ -284,6 +284,12 @@ struct Player {
     dynamic: bool,
     source: Option<([f32; 3], [f32; 3], f32)>,
     retry: Option<Instant>,
+    last_level_log: Option<Instant>,
+    /// Whether any Tick has arrived yet. The pump loop runs before the
+    /// first script tick, so without this the first track would lock
+    /// into flat stereo before spatial/source state is known.
+    first_tick_seen: bool,
+    first_start_wait: Option<Instant>,
 }
 
 impl Player {
@@ -314,6 +320,7 @@ impl Player {
                 normalize,
                 source,
             } => {
+                self.first_tick_seen = true;
                 self.speed = speed;
                 self.continuous = continuous;
                 self.spatial = spatial;
@@ -361,9 +368,21 @@ impl Player {
             audio.spatial_set_listener(listener[0], listener[1], listener[2], yaw);
             // Keep the currently playing chunk attached to the car or
             // speaker instead of leaving it at the submission position.
+            // Lowpass distant voices like air absorption: full bandwidth
+            // at the 2 m reference, down to ~1.2 kHz at the 40 m cutoff.
             if let Some(track) = &self.playback {
+                let dist = (source_pos[0] - listener[0]).hypot(source_pos[1] - listener[1])
+                    .hypot(source_pos[2] - listener[2]);
+                let cutoff = if dist <= 2.0 {
+                    16_000.0
+                } else if dist >= 40.0 {
+                    1_200.0
+                } else {
+                    16_000.0 * (1_200.0f32 / 16_000.0).powf((dist - 2.0) / 38.0)
+                };
                 for &voice in &track.voices {
                     audio.spatial_move_voice(voice, source_pos[0], source_pos[1], source_pos[2]);
+                    audio.spatial_set_filter(voice, cutoff);
                 }
             }
         }
@@ -379,6 +398,27 @@ impl Player {
             }
         }
         self.gain = gain;
+        // Throttled level diagnostics so a fading session can be traced:
+        // the normalization target, the duck factor and the raw game-audio
+        // level that drives it.
+        let log_level = self
+            .last_level_log
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+        if log_level {
+            self.last_level_log = Some(time);
+            let (recent, duck) = crate::loudness::debug_state();
+            self.host.log(
+                LogLevel::Info,
+                &format!(
+                    "level: target {:.3} duck {:.2} recent {:.3} gain {:.2} radio {:.2}",
+                    crate::loudness::reference_target(),
+                    duck,
+                    recent,
+                    gain,
+                    radio_volume.clamp(0.0, 1.0),
+                ),
+            );
+        }
     }
 
     fn maybe_scrobble(&mut self) {
@@ -430,6 +470,21 @@ impl Player {
         if self.retry.is_some_and(|t| t > Instant::now()) {
             return;
         }
+        // Before the first tick, spatial/source state is still the
+        // defaults; wait briefly for it instead of locking the first
+        // track into flat stereo. Fall back after a second so a
+        // missing source never blocks playback outright.
+        if !self.first_tick_seen {
+            let waiting = self
+                .first_start_wait
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                < Duration::from_secs(1);
+            if waiting {
+                return;
+            }
+            self.first_start_wait = None;
+        }
         let Some(track) = self.playlist.advance() else {
             return;
         };
@@ -450,6 +505,13 @@ impl Player {
                 Err(error) => return self.reject(&error),
             };
         let spatial = self.spatial && self.source.is_some();
+        if self.spatial && !spatial {
+            self.host.log(
+                LogLevel::Warn,
+                "Spatial audio enabled but no source position available; \
+                 starting flat stereo",
+            );
+        }
         let handle = if spatial {
             None
         } else {
@@ -467,6 +529,10 @@ impl Player {
         };
         let title: Arc<str> = hud_title(&track.display_title()).into();
         let spec = song.spec;
+        let normalize_gain = song.normalize_gain;
+        let target = crate::loudness::reference_target();
+        let normalize = self.normalize;
+        let dynamic = self.dynamic;
         let started_epoch = navidrome::epoch_seconds();
         self.playback = Some(Playback {
             host: self.host,
@@ -483,6 +549,7 @@ impl Player {
             scrobbled: false,
         });
         self.retry = None;
+        self.first_start_wait = None;
         self.host.log(
             LogLevel::Info,
             &format!(
@@ -498,6 +565,15 @@ impl Player {
                 path.display()
             ),
         );
+        if normalize {
+            self.host.log(
+                LogLevel::Info,
+                &format!(
+                    "normalized to target {:.3} with gain {:.2} (normalize={}, dynamic={})",
+                    target, normalize_gain, normalize, dynamic,
+                ),
+            );
+        }
         if let Ok(mut bridge) = self.bridge.lock() {
             bridge.now_playing(&track);
         }
@@ -611,6 +687,9 @@ pub fn run(
         dynamic: true,
         source: None,
         retry: None,
+        last_level_log: None,
+        first_tick_seen: false,
+        first_start_wait: None,
     };
     loop {
         let delay = if player.playing { 5 } else { 100 };

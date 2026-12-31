@@ -36,6 +36,8 @@ pub struct Song {
     transport: Transport,
     ended: bool,
     duration: Option<f64>,
+    /// Normalization gain applied at open (1.0 when disabled or unmeasured).
+    pub normalize_gain: f32,
 }
 
 pub fn probe(path: &Path) -> Result<ProbeResult, Error> {
@@ -62,24 +64,65 @@ fn track_duration(params: &CodecParameters) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.).then_some(seconds)
 }
 
-/// Gain that brings a track's RMS to `target`, capped so quiet tracks do
-/// not clip and loud ones are not crushed. `rms` is in the source domain;
-/// the target is the learned level of the GTA radio stations (see
-/// `loudness`).
+/// Gain that brings a track's gated RMS to `target`, capped so quiet
+/// tracks do not clip and loud ones are not crushed. `rms` is in the
+/// source domain; the target is the learned level of the GTA radio
+/// stations (see `loudness`). The peak ceiling is above the transport's
+/// soft-clip knee (0.90), so a lone transient is compressed instead of
+/// dragging the whole track down to protect it.
 pub fn normalize_gain(rms: f64, peak: f32, target: f32) -> f32 {
     if !(rms.is_finite() && rms > 0.0) || peak <= 0.0 {
         return 1.0;
     }
     let mut gain = (target as f64 / rms) as f32;
-    gain = gain.clamp(0.5, 4.0);
-    if peak * gain > 0.95 {
-        gain = 0.95 / peak;
+    gain = gain.clamp(0.5, 6.0);
+    if peak * gain > 1.25 {
+        gain = 1.25 / peak;
     }
     gain
 }
 
-/// Decode a cached file once, discarding audio, to measure its RMS and peak.
-/// Returns `None` on any probe/decode failure; callers fall back to unity.
+/// Windows for the gated RMS, in source frames per second of audio:
+/// 100 ms windows, as in the EBU R128 gating scheme (simplified: no
+/// frequency weighting, and the gates below are fixed rather than
+/// iterative).
+const WINDOW_FRAMES_PER_SEC: usize = 10;
+
+/// Pool the RMS of windows above both gates: an absolute floor so true
+/// silence and room tone do not count, and a relative gate 20 dB below
+/// the loudest window so quiet intros and verses do not dilute the
+/// level the listener actually perceives. Falls back to the plain pooled
+/// RMS when no window passes (an unusually quiet track).
+fn gated_rms(windows: &[f64], total_sum_sq: f64, total_count: usize) -> f64 {
+    let plain = (total_sum_sq / total_count as f64).sqrt();
+    let loudest = windows.iter().copied().fold(0.0f64, f64::max);
+    if loudest <= 0.0 {
+        return plain;
+    }
+    let relative_gate = loudest / 10.0;
+    let mut kept = windows
+        .iter()
+        .copied()
+        .filter(|&rms| rms >= 0.01 && rms >= relative_gate)
+        .map(|rms| rms * rms);
+    let mut sum_sq = 0.0f64;
+    let mut count = 0usize;
+    for energy in &mut kept {
+        sum_sq += energy;
+        count += 1;
+    }
+    if count > 0 {
+        // Windows are equal length (except the last partial one), so the
+        // mean of window energies is the pooled RMS of the kept windows.
+        (sum_sq / count as f64).sqrt()
+    } else {
+        plain
+    }
+}
+
+/// Decode a cached file once, discarding audio, to measure its gated RMS
+/// and peak. Returns `None` on any probe/decode failure; callers fall
+/// back to unity.
 fn decode_level(path: &Path) -> Option<(f64, f32)> {
     let mut reader = probe(path).ok()?.format;
     let track = reader.default_track()?;
@@ -90,7 +133,20 @@ fn decode_level(path: &Path) -> Option<(f64, f32)> {
     let mut sum_sq = 0.0f64;
     let mut count = 0usize;
     let mut peak = 0.0f32;
+    let mut windows: Vec<f64> = Vec::new();
+    let mut window_sum_sq = 0.0f64;
+    let mut window_count = 0usize;
+    let mut window_frames = 0usize; // source frames in the open window
     let mut buffer: Option<SampleBuffer<f32>> = None;
+    let flush_window =
+        |sum_sq: &mut f64, n: &mut usize, frames: &mut usize, windows: &mut Vec<f64>| {
+            if *n > 0 {
+                windows.push((*sum_sq / *n as f64).sqrt());
+            }
+            *sum_sq = 0.0;
+            *n = 0;
+            *frames = 0;
+        };
     loop {
         let packet = match reader.next_packet() {
             Err(Error::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
@@ -103,21 +159,44 @@ fn decode_level(path: &Path) -> Option<(f64, f32)> {
         if audio.frames() == 0 {
             continue;
         }
+        let spec = *audio.spec();
+        let window_len = (spec.rate as usize / WINDOW_FRAMES_PER_SEC).max(1);
         if buffer
             .as_ref()
-            .is_none_or(|b| b.capacity() < audio.frames() * audio.spec().channels.count())
+            .is_none_or(|b| b.capacity() < audio.frames() * spec.channels.count())
         {
-            buffer = Some(SampleBuffer::new(audio.capacity() as u64, *audio.spec()));
+            buffer = Some(SampleBuffer::new(audio.capacity() as u64, spec));
         }
         let buffer = buffer.as_mut().unwrap();
         buffer.copy_interleaved_ref(audio);
-        for sample in buffer.samples() {
-            sum_sq += f64::from(*sample) * f64::from(*sample);
-            count += 1;
-            peak = peak.max(sample.abs());
+        let channels = spec.channels.count();
+        for frame in buffer.samples().chunks_exact(channels) {
+            for &sample in frame {
+                let value = f64::from(sample);
+                sum_sq += value * value;
+                window_sum_sq += value * value;
+                count += 1;
+                window_count += 1;
+                peak = peak.max(sample.abs());
+            }
+            window_frames += 1;
+            if window_frames >= window_len {
+                flush_window(
+                    &mut window_sum_sq,
+                    &mut window_count,
+                    &mut window_frames,
+                    &mut windows,
+                );
+            }
         }
     }
-    (count > 0).then_some(((sum_sq / count as f64).sqrt(), peak))
+    flush_window(
+        &mut window_sum_sq,
+        &mut window_count,
+        &mut window_frames,
+        &mut windows,
+    );
+    (count > 0).then_some((gated_rms(&windows, sum_sq, count), peak))
 }
 
 impl Song {
@@ -143,6 +222,7 @@ impl Song {
             transport: Transport::new(),
             ended: false,
             duration,
+            normalize_gain: 1.0,
         };
         if !song.refill()? {
             return Err(Error::DecodeError("empty track"));
@@ -152,7 +232,8 @@ impl Song {
         // `refill` above only buffered the first chunk; rewind it by
         // re-decoding from the start with the gain applied.
         if normalize && let Some((rms, peak)) = decode_level(path) {
-            song.transport.set_gain(normalize_gain(rms, peak, target));
+            song.normalize_gain = normalize_gain(rms, peak, target);
+            song.transport.set_gain(song.normalize_gain);
             // The initial refill already buffered the opening chunk at unity
             // gain; rewind so the whole track re-decodes at the measured level.
             song.seek_back(0)?;
@@ -304,14 +385,39 @@ fn normalize_gain_levels_quiet_and_loud_tracks() {
     // Quiet sine (RMS ~0.07) is boosted; a loud track (RMS ~0.4) is cut.
     assert!((normalize_gain(0.07, 0.1, 0.15) - 2.14).abs() < 0.01);
     assert_eq!(normalize_gain(0.4, 0.9, 0.15), 0.5); // floor clamp
-    // Peak cap keeps a hot-but-quiet track from clipping.
-    assert!((normalize_gain(0.05, 0.95, 0.15) - 0.95 / 0.95).abs() < 1e-6);
+    // Peak ceiling keeps a hot-but-quiet track in soft-clip range
+    // instead of clipping, without crushing the whole track.
+    assert!((normalize_gain(0.05, 0.95, 0.15) - 1.25 / 0.95).abs() < 1e-6);
+    assert!((normalize_gain(0.05, 0.99, 0.15) - 1.25 / 0.99).abs() < 1e-6);
     // A learned target (louder GTA stations) boosts further.
     assert!((normalize_gain(0.07, 0.1, 0.22) - 3.15).abs() < 0.01);
     // Extreme inputs clamp; silence and garbage fall back to unity.
-    assert_eq!(normalize_gain(0.001, 0.01, 0.15), 4.0);
+    assert_eq!(normalize_gain(0.001, 0.01, 0.15), 6.0);
     assert_eq!(normalize_gain(0.0, 0.0, 0.15), 1.0);
     assert_eq!(normalize_gain(f64::NAN, 0.5, 0.15), 1.0);
+}
+
+#[test]
+fn gated_rms_ignores_quiet_sections() {
+    // 10 windows: 2 quiet at 0.01, 8 musical at 0.2. Plain pooled RMS
+    // would be sqrt((2*0.0001 + 8*0.04)/10) ~= 0.179; the relative gate
+    // drops the quiet windows, so the gated level is the musical 0.2.
+    let windows = [0.01, 0.01, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2];
+    let total_sum_sq = windows.iter().map(|r| r * r).sum::<f64>() * 4800.0;
+    let total_count = windows.len() * 4800;
+    assert!((gated_rms(&windows, total_sum_sq, total_count) - 0.2).abs() < 1e-12);
+    // A window 20 dB below the loudest is gated out, one just above the
+    // relative gate is kept (0.021 is 19.6 dB below 0.2, 0.019 is 20.4 dB).
+    let windows = [0.2, 0.019, 0.021];
+    let total_sum_sq = windows.iter().map(|r| r * r).sum::<f64>() * 4800.0;
+    let total_count = windows.len() * 4800;
+    let expected = ((0.2f64.powi(2) + 0.021f64.powi(2)) / 2.0).sqrt();
+    assert!((gated_rms(&windows, total_sum_sq, total_count) - expected).abs() < 1e-12);
+    // Nothing above the absolute floor: fall back to the plain pooled RMS.
+    let windows = [0.005, 0.005];
+    let total_sum_sq = windows.iter().map(|r| r * r).sum::<f64>() * 4800.0;
+    let total_count = windows.len() * 4800;
+    assert!((gated_rms(&windows, total_sum_sq, total_count) - 0.005).abs() < 1e-12);
 }
 
 #[test]

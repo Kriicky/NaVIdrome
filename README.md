@@ -7,7 +7,7 @@
 NaVIdrome adds a radio station fed by a [Navidrome](https://www.navidrome.org),
 [Jellyfin](https://jellyfin.org) or [Plex](https://www.plex.tv) server
 instead of a local folder. This Linux x86-64 build targets GTA VI
-1.0.2.1 and PengVIn mod ABI 1.4 (currently `0.3.1`). It needs no
+1.0.2.1 and PengVIn mod ABI 1.4 (currently `0.3.2-dev.1`). It needs no
 separate VISE install or external audio player, and talks plain HTTP —
 ideal for a server on Tailscale.
 
@@ -104,13 +104,16 @@ or the track's `thumb` (Plex).
 
 **Normalize volume** (Mod Menu, on by default) measures each cached track
 once when it starts and scales it toward a common loudness, so a quiet
-recording and a loud one sit at the same level. The target level is
-learned from the GTA radio stations themselves: while a stock station
-plays, the mod samples the game's own decoded audio and normalizes your
-tracks to match it (falling back to a fixed level until enough stock
-radio has been heard). With normalization on, NaVIdrome follows the
-game's radio volume slider (radio × master) instead of having its own
-volume control.
+recording and a loud one sit at the same level. The measurement uses
+gated RMS over 100 ms windows, so quiet intros and verses do not dilute
+the level, and a soft clip handles lone transients instead of crushing
+the whole track to protect them. The target level is learned from the
+GTA radio stations themselves: while a stock station plays, the mod
+pools the game's own decoded audio energy and normalizes your tracks to
+match it (falling back to a fixed level until enough stock radio has
+been heard). With normalization on, NaVIdrome follows the game's radio
+volume slider (radio × master) instead of having its own volume
+control.
 
 **Dynamic volume** (Mod Menu, on by default) dips the music slightly
 while characters are speaking or on the phone, so dialogue stays clear.
@@ -122,8 +125,11 @@ back lands on a different song.
 **Spatial audio** (Mod Menu, off by default) routes playback through the
 host's 3D mixer from the car's or speaker's position, with the player as
 the listener — the music fades and pans as you walk away instead of staying
-flat stereo. It is experimental and falls back to flat stereo when no
-source position is available.
+flat stereo. Stepping out of a vehicle with the engine still running keeps
+the radio selected and sourced from the car (with or without spatial
+audio on). It is experimental and falls back to flat stereo when no
+source position is available; the host mixer also folds stereo down to
+mono for spatial voices.
 
 ## Controls
 
